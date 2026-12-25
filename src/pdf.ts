@@ -1,18 +1,10 @@
-import PDFDocument from 'pdfkit';
-import { layoutModel, type ArrowHead, type DiagramLayout, type LayoutStyle, DEFAULT_STYLE, type Pt, type Rect, type TextBlock } from './layout.ts';
-import type { Activity, DiagramSpec, Model, PageSize, Status } from './model.ts';
-import { STATUSES } from './model.ts';
-import { wrapGreedy, type Measure } from './text.ts';
+import { Sheet } from './form.ts';
+import { dataModelText, type DataModel } from './idef1x/model.ts';
+import { layoutModel, type ArrowHead, type DiagramLayout, type LayoutStyle, DEFAULT_STYLE, type Pt, type Rect } from './layout.ts';
+import { metaText, type PageSize } from './meta.ts';
+import type { Activity, DiagramSpec, Model } from './model.ts';
 import { strokePieces } from './strokes.ts';
-
-/** A font file: its bytes, or its path (paths work only in Node). */
-export type FontSource = string | Uint8Array | ArrayBuffer;
-
-/** Regular and bold TrueType/OpenType fonts, embedded for all text. */
-export interface FontFiles {
-  regular: FontSource;
-  bold: FontSource;
-}
+import { fitsWinAnsi, type FontFiles } from './text.ts';
 
 export interface RenderOptions {
   /** Overrides the model's `page` setting. */
@@ -30,31 +22,9 @@ export interface RenderResult {
   layouts: DiagramLayout[];
 }
 
-/** Page sizes in points, landscape (IDEF0 forms are landscape). */
-export const PAGE_POINTS: Record<PageSize, [number, number]> = {
-  A4: [841.89, 595.28],
-  A3: [1190.55, 841.89],
-  letter: [792, 612],
-  tabloid: [1224, 792],
-};
-
-const WIN_ANSI_EXTRA = new Set('€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ');
-
-function fitsWinAnsi(text: string): boolean {
-  for (const ch of text) {
-    const c = ch.codePointAt(0)!;
-    if (c < 0x80 || (c >= 0xa0 && c <= 0xff) || WIN_ANSI_EXTRA.has(ch)) continue;
-    return false;
-  }
-  return true;
-}
-
 /** All text the PDF shows. */
 function modelText(model: Model): string {
-  const parts: string[] = [];
-  for (const [key, value] of Object.entries(model.meta)) {
-    if (key !== 'font' && typeof value === 'string') parts.push(value);
-  }
+  const parts = metaText(model.meta);
   const visit = (a: Activity) => {
     parts.push(a.name, ...a.icoms.map((i) => i.label));
     a.children.forEach(visit);
@@ -64,97 +34,35 @@ function modelText(model: Model): string {
 }
 
 /** Whether the model has text the built-in Helvetica cannot show, so it needs a Unicode font. */
-export function needsUnicodeFont(model: Model): boolean {
-  return !fitsWinAnsi(modelText(model));
+export function needsUnicodeFont(model: Model | DataModel): boolean {
+  return !fitsWinAnsi('top' in model ? modelText(model) : dataModelText(model));
 }
 
-/** The names the fonts are used under. */
-interface Fonts {
-  regular: string;
-  bold: string;
-}
-
-function concat(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
-  let at = 0;
-  for (const c of chunks) {
-    out.set(c, at);
-    at += c.length;
-  }
-  return out;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Form geometry
-
-const MARGIN = 22;
-const HEADER_H = 50;
-const FOOTER_H = 34;
-const NOTES_FONT = 8.5;
 const CORNER_RADIUS = 6;
 const HEAD_LENGTH = 7;
 
-interface Form {
-  width: number;
-  height: number;
-  header: Rect;
-  footer: Rect;
-  /** The diagram area: boundary arrows start and end on its edges. */
-  area: Rect;
-}
-
-function formFor(page: PageSize): Form {
-  const [width, height] = PAGE_POINTS[page];
-  const w = width - 2 * MARGIN;
-  return {
-    width,
-    height,
-    header: { x: MARGIN, y: MARGIN, w, h: HEADER_H },
-    footer: { x: MARGIN, y: height - MARGIN - FOOTER_H, w, h: FOOTER_H },
-    area: { x: MARGIN, y: MARGIN + HEADER_H, w, h: height - 2 * MARGIN - HEADER_H - FOOTER_H },
-  };
-}
-
-// ---------------------------------------------------------------------------------------------
-
 /** Lays out every diagram of the model and renders them as pages of one PDF. */
 export async function renderPdf(model: Model, options: RenderOptions = {}): Promise<RenderResult> {
-  const page = options.page ?? model.meta.page;
-  const form = formFor(page);
   if (!options.fonts && needsUnicodeFont(model)) {
     throw new Error('the model contains characters the built-in PDF fonts cannot show; pass a Unicode font in `fonts`');
   }
-  const fonts: Fonts = options.fonts ? { regular: 'Body', bold: 'BodyBold' } : { regular: 'Helvetica', bold: 'Helvetica-Bold' };
   const style: LayoutStyle = { ...DEFAULT_STYLE, ...options.style };
-
-  // pdfkit chokes on undefined entries, so only set the author when there is one.
-  const info: PDFKit.DocumentInfo = {
-    Title: model.meta.title ?? model.top.name,
-    Subject: `IDEF0 model: ${model.top.name}`,
-    Creator: 'idef0-dsl',
-  };
-  if (model.meta.author) info.Author = model.meta.author;
-  const doc = new PDFDocument({ autoFirstPage: false, size: [form.width, form.height], margin: 0, info });
-  const chunks: Uint8Array[] = [];
-  doc.on('data', (chunk: Uint8Array) => chunks.push(chunk));
-  const finished = new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
-    doc.on('end', () => resolve(concat(chunks)));
-    doc.on('error', reject);
+  const sheet = new Sheet({
+    page: options.page ?? model.meta.page,
+    fonts: options.fonts,
+    meta: model.meta,
+    title: model.meta.title ?? model.top.name,
+    subject: `IDEF0 model: ${model.top.name}`,
+    lineGap: style.lineGap,
   });
-
-  if (options.fonts) {
-    doc.registerFont(fonts.regular, options.fonts.regular);
-    doc.registerFont(fonts.bold, options.fonts.bold);
-  }
-  const measure: Measure = (text, size, bold) => doc.font(bold ? fonts.bold : fonts.regular).fontSize(size).widthOfString(text);
-  const r = new Renderer(doc, fonts, measure, style, form, model);
+  const r = new Renderer(sheet);
 
   // Page numbers first, so boxes can refer to the page that details them.
   const pageOf = new Map<string, number>();
   model.diagrams.forEach((d, i) => pageOf.set(d.node, i + 1));
 
   const layouts = layoutModel(model, {
-    measure,
+    measure: sheet.measure,
     area: (spec) => {
       const area = r.layoutArea(spec);
       return { width: area.w, height: area.h };
@@ -164,64 +72,31 @@ export async function renderPdf(model: Model, options: RenderOptions = {}): Prom
   });
 
   layouts.forEach((layout, i) => r.page(layout, i + 1, model.diagrams.length));
-  doc.end();
-  return { pdf: await finished, layouts };
+  return { pdf: await sheet.finish(), layouts };
 }
 
 class Renderer {
+  private readonly sheet: Sheet;
   private readonly doc: PDFKit.PDFDocument;
-  private readonly fonts: Fonts;
-  private readonly measure: Measure;
-  private readonly style: LayoutStyle;
-  private readonly form: Form;
-  private readonly model: Model;
 
-  constructor(doc: PDFKit.PDFDocument, fonts: Fonts, measure: Measure, style: LayoutStyle, form: Form, model: Model) {
-    this.doc = doc;
-    this.fonts = fonts;
-    this.measure = measure;
-    this.style = style;
-    this.form = form;
-    this.model = model;
-  }
-
-  /** Purpose and viewpoint lines shown under the A-0 diagram. */
-  private notesLines(): { label: string; lines: string[] }[] {
-    const { purpose, viewpoint } = this.model.meta;
-    const width = this.form.area.w - 20;
-    const out: { label: string; lines: string[] }[] = [];
-    for (const [label, text] of [
-      ['Purpose:', purpose],
-      ['Viewpoint:', viewpoint],
-    ] as const) {
-      if (!text) continue;
-      const indent = this.measure(`${label} `, NOTES_FONT, true);
-      const lines = wrapGreedy(this.measure, text, NOTES_FONT, width - indent);
-      out.push({ label, lines });
-    }
-    return out;
-  }
-
-  private notesHeight(): number {
-    const count = this.notesLines().reduce((n, e) => n + e.lines.length, 0);
-    return count === 0 ? 0 : count * NOTES_FONT * 1.3 + 12;
+  constructor(sheet: Sheet) {
+    this.sheet = sheet;
+    this.doc = sheet.doc;
   }
 
   layoutArea(spec: DiagramSpec): Rect {
-    const a = this.form.area;
-    if (spec.kind !== 'context') return a;
-    return { ...a, h: a.h - this.notesHeight() };
+    return spec.kind === 'context' ? this.sheet.areaAboveNotes() : this.sheet.area;
   }
 
   page(layout: DiagramLayout, number: number, total: number): void {
     const doc = this.doc;
     const spec = layout.spec;
-    doc.addPage({ size: [this.form.width, this.form.height], margin: 0 });
-    doc.addNamedDestination(spec.node);
-    doc.outline.addItem(`${spec.node}  ${spec.activity.name.replace(/\n/g, ' ')}`);
-
-    this.drawForm(spec, number, total);
-    if (spec.kind === 'context') this.drawNotes();
+    this.sheet.addPage(
+      { node: spec.node, title: spec.activity.name, number, total, cell: (cell) => this.drawContextCell(spec, cell) },
+      spec.node,
+      `${spec.node}  ${spec.activity.name.replace(/\n/g, ' ')}`,
+    );
+    if (spec.kind === 'context') this.sheet.drawNotes();
 
     const area = this.layoutArea(spec);
     doc.save();
@@ -230,119 +105,12 @@ class Renderer {
     doc.restore();
   }
 
-  // -- text helpers ---------------------------------------------------------------------------
-
-  private font(bold = false): string {
-    return bold ? this.fonts.bold : this.fonts.regular;
-  }
-
-  /** Writes one line with its baseline at `y`. */
-  private line(text: string, x: number, y: number, size: number, bold = false): void {
-    this.doc.font(this.font(bold)).fontSize(size).text(text, x, y, { lineBreak: false, baseline: 'alphabetic' });
-  }
-
-  /** Writes a laid-out text block, each line vertically centred in its line box. */
-  private block(b: TextBlock): void {
-    const doc = this.doc;
-    doc.font(this.font(b.bold)).fontSize(b.size);
-    const f = (doc as unknown as { _font: { ascender: number; descender: number } })._font;
-    const ascent = f.ascender / 1000;
-    const descent = f.descender / 1000;
-    const lh = b.size * this.style.lineGap;
-    b.lines.forEach((text, i) => {
-      const w = doc.widthOfString(text);
-      const x = b.align === 'center' ? b.rect.x + (b.rect.w - w) / 2 : b.align === 'right' ? b.rect.x + b.rect.w - w : b.rect.x;
-      const baseline = b.rect.y + i * lh + (lh - (ascent - descent) * b.size) / 2 + ascent * b.size;
-      doc.text(text, x, baseline, { lineBreak: false, baseline: 'alphabetic' });
-    });
-  }
-
-  /** Largest size ≤ `size` at which `text` fits in `width` (never below `min`), and the text, truncated if needed. */
-  private fit(text: string, width: number, size: number, bold = false, min = 5): [string, number] {
-    let s = size;
-    while (s > min && this.measure(text, s, bold) > width) s -= 0.25;
-    if (this.measure(text, s, bold) <= width) return [text, s];
-    let t = text;
-    while (t.length > 1 && this.measure(`${t}…`, s, bold) > width) t = t.slice(0, -1);
-    return [`${t}…`, s];
-  }
-
-  // -- form -----------------------------------------------------------------------------------
-
-  private drawForm(spec: DiagramSpec, number: number, total: number): void {
-    const doc = this.doc;
-    const { header: hd, footer: ft, area } = this.form;
-    const meta = this.model.meta;
-
-    doc.lineWidth(1).strokeColor('black');
-    doc.rect(hd.x, hd.y, hd.w, ft.y + ft.h - hd.y).stroke();
-    doc.moveTo(hd.x, hd.y + hd.h).lineTo(hd.x + hd.w, hd.y + hd.h).stroke();
-    doc.moveTo(ft.x, ft.y).lineTo(ft.x + ft.w, ft.y).stroke();
-
-    // Header cells.
-    const widths = [0.12, 0.34, 0.13, 0.14, 0.12, 0.15];
-    const xs: number[] = [hd.x];
-    for (const w of widths) xs.push(xs[xs.length - 1]! + w * hd.w);
-    doc.lineWidth(0.6);
-    for (const x of xs.slice(1, -1)) doc.moveTo(x, hd.y).lineTo(x, hd.y + hd.h).stroke();
-
-    const small = 5.5;
-    const value = 7.5;
-    const row = (i: number) => hd.y + 10 + i * 13;
-    const field = (x: number, y: number, w: number, label: string, text?: string) => {
-      this.line(label, x + 3, y, small, true);
-      if (!text) return;
-      const lw = this.measure(label, small, true) + 6;
-      const [t, s] = this.fit(text.replace(/\n/g, ' '), w - lw - 6, value);
-      this.line(t, x + lw, y, s);
-    };
-
-    field(xs[0]!, row(0), xs[1]! - xs[0]!, 'USED AT:');
-    field(xs[1]!, row(0), xs[2]! - xs[1]!, 'AUTHOR:', meta.author);
-    field(xs[1]!, row(1), xs[2]! - xs[1]!, 'PROJECT:', meta.project ?? meta.title);
-    this.line('NOTES:  1  2  3  4  5  6  7  8  9  10', xs[1]! + 3, row(2) + 4, small, true);
-    field(xs[2]!, row(0), xs[3]! - xs[2]!, 'DATE:', meta.date);
-    field(xs[2]!, row(1), xs[3]! - xs[2]!, 'REV:', meta.rev);
-
-    // Status: a small box per state, the current one filled.
-    STATUSES.forEach((status: Status, i) => {
-      const y = hd.y + 6 + i * 10.5;
-      const x = xs[3]! + 5;
-      doc.lineWidth(0.5).rect(x, y + 1, 5.5, 5.5);
-      if (status === meta.status) doc.fillAndStroke('black', 'black');
-      else doc.stroke();
-      doc.fillColor('black');
-      this.line(status.toUpperCase(), x + 9, y + 6.3, small + 0.5, status === meta.status);
-    });
-
-    field(xs[4]!, row(0), xs[5]! - xs[4]!, 'READER:');
-    field(xs[4]!, row(1), xs[5]! - xs[4]!, 'DATE:');
-    this.drawContextCell(spec, { x: xs[5]!, y: hd.y, w: xs[6]! - xs[5]!, h: hd.h });
-
-    // Footer: NODE | TITLE | NUMBER.
-    const fx = [ft.x, ft.x + 0.12 * ft.w, ft.x + 0.84 * ft.w, ft.x + ft.w];
-    doc.lineWidth(0.6);
-    for (const x of fx.slice(1, -1)) doc.moveTo(x, ft.y).lineTo(x, ft.y + ft.h).stroke();
-    const labelY = ft.y + 8;
-    const textY = ft.y + ft.h - 9;
-    this.line('NODE:', fx[0]! + 3, labelY, small, true);
-    this.line(spec.node, fx[0]! + 10, textY, 13, true);
-    this.line('TITLE:', fx[1]! + 3, labelY, small, true);
-    const [title, size] = this.fit(spec.activity.name.replace(/\n/g, ' '), fx[2]! - fx[1]! - 20, 14, true, 7);
-    this.line(title, fx[1]! + 10, textY, size, true);
-    this.line('NUMBER:', fx[2]! + 3, labelY, small, true);
-    this.line(`${number} / ${total}`, fx[2]! + 10, textY, 11);
-
-    // Make the frame unambiguous where arrows leave it.
-    doc.lineWidth(1).rect(area.x, area.y, area.w, area.h).stroke();
-  }
-
   /** The CONTEXT cell: "TOP" on A-0, otherwise the parent diagram in miniature with this box filled. */
   private drawContextCell(spec: DiagramSpec, cell: Rect): void {
     const doc = this.doc;
-    this.line('CONTEXT:', cell.x + 3, cell.y + 8, 5.5, true);
+    this.sheet.line('CONTEXT:', cell.x + 3, cell.y + 8, 5.5, true);
     if (spec.kind === 'context') {
-      this.line('TOP', cell.x + cell.w / 2 - this.measure('TOP', 10, true) / 2, cell.y + 32, 10, true);
+      this.sheet.line('TOP', cell.x + cell.w / 2 - this.sheet.measure('TOP', 10, true) / 2, cell.y + 32, 10, true);
       return;
     }
     const act = spec.activity;
@@ -362,28 +130,10 @@ class Renderer {
       else doc.stroke();
     });
     doc.fillColor('black');
-    // The parent's node goes top right: the staircase of boxes runs into the bottom right corner.
+    // Lower left (FIPS 183, C.4.1.5), which the staircase of boxes leaves free.
     const parentNode = act.parent ? act.parent.node : 'A-0';
-    this.line(parentNode, cell.x + cell.w - 3 - this.measure(parentNode, 6, true), cell.y + 8, 6, true);
+    this.sheet.line(parentNode, cell.x + 3, cell.y + cell.h - 4, 6, true);
     doc.goTo(cell.x, cell.y, cell.w, cell.h, parentNode);
-  }
-
-  private drawNotes(): void {
-    const entries = this.notesLines();
-    if (entries.length === 0) return;
-    const doc = this.doc;
-    const a = this.form.area;
-    const top = a.y + a.h - this.notesHeight();
-    doc.lineWidth(0.6).moveTo(a.x, top).lineTo(a.x + a.w, top).stroke();
-    let y = top + 6 + NOTES_FONT;
-    for (const e of entries) {
-      const indent = this.measure(`${e.label} `, NOTES_FONT, true);
-      this.line(e.label, a.x + 10, y, NOTES_FONT, true);
-      for (const l of e.lines) {
-        this.line(l, a.x + 10 + indent, y, NOTES_FONT);
-        y += NOTES_FONT * 1.3;
-      }
-    }
   }
 
   // -- diagram --------------------------------------------------------------------------------
@@ -407,17 +157,17 @@ class Renderer {
       const { rect } = box;
       doc.lineWidth(1.4).rect(rect.x, rect.y, rect.w, rect.h).fillAndStroke('white', 'black');
       doc.fillColor('black');
-      this.block(box.label);
-      this.block(box.number);
+      this.sheet.block(box.label);
+      this.sheet.block(box.number);
       if (box.detail) {
-        this.block(box.detail);
+        this.sheet.block(box.detail);
         doc.goTo(rect.x, rect.y, rect.w, rect.h, box.activity.node);
       }
     }
 
     for (const arrow of layout.arrows) {
-      if (arrow.text) this.block(arrow.text);
-      for (const code of arrow.codes) this.block({ ...code, bold: true });
+      if (arrow.text) this.sheet.block(arrow.text);
+      for (const code of arrow.codes) this.sheet.block({ ...code, bold: true });
     }
   }
 

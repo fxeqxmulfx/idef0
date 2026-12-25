@@ -791,7 +791,7 @@ class Layouter {
     let best: { lines: LineRef[]; cost: number } | null = null;
 
     const consider = (lines: LineRef[]) => {
-      const cost = this.routeCost(lines, start, end, dst);
+      const cost = this.routeCost(lines, start, end, src, dst);
       if (cost < (best?.cost ?? Infinity)) best = { lines, cost };
     };
 
@@ -823,7 +823,7 @@ class Layouter {
     return best;
   }
 
-  private routeCost(lines: LineRef[], start: Cap, end: Cap, dst: End): number {
+  private routeCost(lines: LineRef[], start: Cap, end: Cap, src: End, dst: End): number {
     const pts = this.points(lines, start, end);
     const m = pts.length - 1;
     const [ex, ey] = exitDir(start);
@@ -841,9 +841,11 @@ class Layouter {
       if (len < 1) return Infinity;
       length += len;
       for (let box = 0; box < this.n; box++) if (this.legHitsBox(a, b, box)) return Infinity;
-      // IDEF0 convention: feedback to a control goes over the top, feedback to an input or mechanism underneath.
+      // FIPS 183, 3.3.3 rule 12: feedback to a control goes "up and over", feedback to an input or
+      // mechanism "down and under", below the box it comes from as well as the one it goes to.
       if (this.axisOf(lines[k]!) === 'h' && b.x < a.x && dst.kind === 'box') {
-        const wrongSide = dst.role === 'control' ? a.y > g.T[dst.box]! : a.y < g.B[dst.box]!;
+        const under = Math.max(g.B[dst.box]!, src.kind === 'box' ? g.B[src.box]! : 0);
+        const wrongSide = dst.role === 'control' ? a.y > g.T[dst.box]! : a.y < under;
         if (wrongSide) penalty += 300;
       }
     }
@@ -1102,7 +1104,9 @@ class Layouter {
         obstacles.push(rect);
       }
       if (frame.tunnel) {
-        const p = { x: at.x + ix * 10, y: at.y + iy * 10 };
+        // Clear of the arrowhead, when there is one at this end.
+        const offset = atTarget ? 14 : 10;
+        const p = { x: at.x + ix * offset, y: at.y + iy * offset };
         layout.tunnels.push({ at: p, axis });
         obstacles.push({ x: p.x - 6, y: p.y - 6, w: 12, h: 12 });
       }

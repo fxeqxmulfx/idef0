@@ -18,7 +18,7 @@ declare global {
 
 const PICKER: FilePickerOptions = {
   id: 'idef0',
-  types: [{ description: 'IDEF0 models', accept: { 'text/plain': ['.idef0'] } }],
+  types: [{ description: 'IDEF0 and IDEF1X models', accept: { 'text/plain': ['.idef0', '.idef1x'] } }],
 };
 
 /** A model file: its name and, where the browser allows, a handle to write it again. */
@@ -35,7 +35,7 @@ export async function openFile(): Promise<(ModelFile & { text: string }) | undef
     const file = await handle.getFile();
     return { name: file.name, handle, text: await file.text() };
   }
-  const file = await pickWithInput('.idef0,text/plain');
+  const file = await pickWithInput('.idef0,.idef1x,text/plain');
   return file && { name: file.name, text: await file.text() };
 }
 

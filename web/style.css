@@ -140,6 +140,38 @@ button.secondary:hover {
   background: var(--hover);
 }
 
+#examples {
+  inset: auto;
+  width: 260px;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+}
+
+#examples button {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+
+#examples button:hover,
+#examples button:focus-visible {
+  background: var(--hover);
+}
+
+#examples strong {
+  display: block;
+}
+
 #download:disabled {
   opacity: 0.5;
   cursor: default;
@@ -268,9 +300,33 @@ main {
 }
 
 #skill .bar h2 {
-  flex: 1;
   margin: 0;
   font-size: 15px;
+}
+
+#skill .tabs {
+  display: flex;
+  margin: 0 auto 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+#skill .tabs button {
+  padding: 5px 12px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+}
+
+#skill .tabs button:hover {
+  background: var(--hover);
+}
+
+#skill .tabs button[aria-pressed='true'] {
+  background: var(--panel);
+  color: var(--fg);
+  font-weight: 600;
 }
 
 #skill .close {

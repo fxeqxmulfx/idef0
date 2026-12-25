@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- An IDEF0 box with its four arrows. The PNG files are drawn from this picture. -->
+  <rect width="32" height="32" rx="6" fill="white"/>
+  <path d="M3 16h6M23 16h6M16 3v7M16 22v7" stroke="black" stroke-width="2"/>
+  <rect x="9" y="10" width="14" height="12" fill="white" stroke="black" stroke-width="2"/>
+</svg>

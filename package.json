@@ -1,7 +1,7 @@
 {
   "name": "idef0-dsl",
   "version": "0.1.0",
-  "description": "A text DSL for IDEF0 function models, compiled to PDF",
+  "description": "A text DSL for IDEF0 function models and IDEF1X data models, compiled to PDF",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/fxeqxmulfx/idef0.git"
@@ -13,13 +13,18 @@
   },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./browser": "./dist/browser.js",
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist"
   ],
   "scripts": {
     "build": "npm run clean && tsc -p tsconfig.build.json && node -e \"require('node:fs').chmodSync('dist/cli.js', 0o755)\"",
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "prepack": "npm run build",
+    "prepare": "npm run build",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web",
     "test": "npm run typecheck && node --test 'test/**/*.test.ts'",
     "idef0": "node src/cli.ts",

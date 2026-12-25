@@ -26,7 +26,8 @@ export function closest(word: string, candidates: Iterable<string>): string | un
       bestDistance = d;
     }
   }
-  const limit = Math.max(2, Math.floor(word.length / 3));
+  // Two typos are plausible in most words, but not in one so short that nothing of it is left.
+  const limit = Math.min(Math.max(2, Math.floor(word.length / 3)), word.length - 1);
   return best !== undefined && bestDistance <= limit ? best : undefined;
 }
 

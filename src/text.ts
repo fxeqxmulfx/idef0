@@ -1,3 +1,24 @@
+/** A font file: its bytes, or its path (paths work only in Node). */
+export type FontSource = string | Uint8Array | ArrayBuffer;
+
+/** Regular and bold TrueType/OpenType fonts, embedded for all text. */
+export interface FontFiles {
+  regular: FontSource;
+  bold: FontSource;
+}
+
+const WIN_ANSI_EXTRA = new Set('€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ');
+
+/** Whether the built-in Helvetica can show all of `text`. */
+export function fitsWinAnsi(text: string): boolean {
+  for (const ch of text) {
+    const c = ch.codePointAt(0)!;
+    if (c < 0x80 || (c >= 0xa0 && c <= 0xff) || WIN_ANSI_EXTRA.has(ch)) continue;
+    return false;
+  }
+  return true;
+}
+
 /** Width of `text` set in the given size, in points. */
 export type Measure = (text: string, size: number, bold?: boolean) => number;
 

@@ -52,7 +52,7 @@ const overlaps = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y
 /**
  * Checks what every IDEF0 diagram must satisfy: orthogonal arrows inside the frame that never cross
  * a box, outputs leaving right sides, inputs/controls/mechanisms entering left/top/bottom sides,
- * one port per ICOM, codes I1..In per side, and boundary codes matching the parent diagram.
+ * feedback going "up and over" or "down and under", one port per ICOM, codes I1..In per side, and boundary codes matching the parent diagram.
  */
 function checkDiagram(l: DiagramLayout, parentCodes?: Map<unknown, string>, opts = { labels: true }): void {
   const node = l.spec.node;
@@ -100,9 +100,18 @@ function checkDiagram(l: DiagramLayout, parentCodes?: Map<unknown, string>, opts
         assert.equal(frameSide(q0, l), 'right', `${name} ends in mid-air at ${key(q0)}`);
         assert.deepEqual(dir(q1, q0), [1, 0], `${name} leaves the diagram sideways`);
       }
+
+      if (from > to && to >= 0) {
+        const ys = path.map((p) => p.y);
+        if (sideOf(q0, rects[to]!) === 'top') assert.ok(Math.min(...ys) < rects[to]!.y, `${name} does not go up and over`);
+        else assert.ok(Math.max(...ys) > rects[from]!.y + rects[from]!.h, `${name} does not go down and under`);
+      }
     }
     const targets = new Set(arrow.paths.map((p) => key(p[p.length - 1]!)));
     assert.equal(arrow.heads.length, targets.size, `${name} needs one arrowhead per target`);
+    for (const { at } of arrow.tunnels) {
+      for (const head of arrow.heads) assert.ok(Math.hypot(at.x - head.at.x, at.y - head.at.y) > 12.5, `${name} has a tunnel mark on its arrowhead`);
+    }
 
     if (opts.labels) {
       assert.ok(arrow.text, `${name} has no label`);
@@ -167,6 +176,18 @@ describe('layout', () => {
     const { layouts } = layout(SIX);
     checkAll(layouts);
     assert.equal(layouts[1]!.boxes.length, 6);
+  });
+
+  it('takes feedback to every side of a box, and tunnels at both ends', () => {
+    checkAll(
+      layout(`
+        activity "Run" {
+          input "A"; control "R", ("Law"); output "Z"; mechanism "M"
+          activity "First"  { input "A", "Scrap"; control "R", "Notes"; output "B"; mechanism "M", "Tool" }
+          activity "Second" { input "B"; control "R", ("Norm"); output "C", "Notes"; mechanism "M", "Tool" }
+          activity "Third"  { input "C"; control "R"; output "Z", "Scrap", "Tool", ("Fumes"); mechanism "M", ("Booth") }
+        }`).layouts,
+    );
   });
 
   it('handles a single-box decomposition, crowded sides and long labels', () => {

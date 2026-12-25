@@ -10,6 +10,8 @@ const errorsOf = (source: string) => diagnosticsOf(() => check(source));
 /** A well-formed three-box decomposition to vary in tests. */
 function model(children: string, parentExtra = ''): string {
   return `
+    purpose "Show how an order becomes goods"
+    viewpoint "Shop owner"
     activity "Run Shop" {
       input "Order"
       control "Policy"
@@ -139,6 +141,43 @@ describe('model', () => {
     assert.ok(messages.some((m) => m.includes('A1 "Only" has no control')), messages.join('\n'));
     assert.ok(messages.some((m) => m.includes('decomposed into 1 activity')), messages.join('\n'));
     assert.ok(messages.some((m) => m.includes('feedback loop')), messages.join('\n'));
+  });
+
+  it('warns when the purpose, the viewpoint or the A0 diagram is missing', () => {
+    const messages = (source: string) => check(source).warnings.map((w) => w.message);
+    const box = 'activity "Bake Bread" { control "Recipe"; output "Bread" }';
+    assert.deepEqual(messages(box), [
+      'the model has no purpose and no viewpoint; IDEF0 requires a purpose and a viewpoint on the A-0 diagram',
+      'A0 "Bake Bread" is not decomposed; IDEF0 requires an A0 diagram with 3 to 6 activities',
+    ]);
+    assert.match(messages(`purpose "p" ${box}`)[0]!, /^the model has no viewpoint;/);
+    assert.match(messages(`purpose "" viewpoint "v" ${box}`)[0]!, /^the model has no purpose;/);
+    assert.deepEqual(messages(model(THREE)), []);
+  });
+
+  it('requires 3 to 6 activities on a diagram, and accepts up to 9 with a warning', () => {
+    const boxes = (n: number) => Array.from({ length: n }, (_, i) => `activity "Do ${i}" { input "${i ? `r${i}` : 'Order'}"; control "Policy"; output "${i < n - 1 ? `r${i + 1}` : 'Goods'}"; mechanism "Staff" }`).join('\n');
+    for (const n of [3, 6]) assert.deepEqual(check(model(boxes(n))).warnings, []);
+    for (const n of [2, 7, 9]) assert.deepEqual(check(model(boxes(n))).warnings.map((w) => w.message), [`A0 "Run Shop" is decomposed into ${n} activities; IDEF0 requires 3 to 6`]);
+    assert.match(findError(errorsOf(model(boxes(10))), 'at most 9 can be numbered').hint ?? '', /requires 3 to 6/);
+  });
+
+  it('warns about names and labels that say nothing, once each', () => {
+    const { warnings } = check(model(THREE.replace('"Build"', '"process"').replaceAll('"Staff"', '"Mechanism"')).replace('"Staff"', '"Mechanism"'));
+    assert.deepEqual(warnings.map((w) => w.message), [
+      'an arrow of A0 is only called "Mechanism", which IDEF0 does not allow as a label',
+      'A2 is only called "process", which IDEF0 does not allow as a name',
+    ]);
+    assert.equal(warnings[1]!.span?.length, '"process"'.length);
+    assert.deepEqual(check(model(THREE.replace('"Build"', '"Process Order"'))).warnings, []);
+  });
+
+  it('warns when two boxes of one diagram have the same name', () => {
+    const { warnings } = check(model(THREE.replace('activity "Ship"', 'activity "BUILD"')));
+    assert.deepEqual(warnings.map((w) => w.message), ['A2 and A3 are both called "BUILD"; names on one diagram should differ']);
+    // On different diagrams the same name is fine.
+    const inner = THREE.replace('input "Order"', 'input "Plan"').replace('output "Plan"', 'output "Kit"').replace('input "Plan"; control "Policy"; output "Parts"', 'input "Kit"; control "Policy"; output "Pieces"').replace('input "Parts"', 'input "Pieces"').replace('output "Goods"', 'output "Parts"');
+    assert.deepEqual(check(model(THREE.replace('output "Parts"; mechanism "Staff" }', `output "Parts"; mechanism "Staff" ${inner} }`))).warnings, []);
   });
 
   it('returns every error at once, warnings included', () => {

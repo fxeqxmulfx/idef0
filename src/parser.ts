@@ -1,6 +1,9 @@
-import type { ActivityDecl, DocumentAst, IcomDecl, MetaDecl, Role } from './ast.ts';
-import { error, Idef0Error, joinSpans, type Span } from './diagnostics.ts';
-import { tokenize, type Token } from './lexer.ts';
+import type { ActivityDecl, DocumentAst, IcomDecl, Role } from './ast.ts';
+import { joinSpans } from './diagnostics.ts';
+import { tokenize } from './lexer.ts';
+import { META_KEYS } from './meta.ts';
+import { ACTIVITY_KEYWORDS, DATA_KEYWORDS } from './notation.ts';
+import { describe, TokenReader } from './reader.ts';
 import { closest } from './util.ts';
 
 /** Keywords that start an arrow list inside an activity, with their long and short spellings. */
@@ -22,21 +25,6 @@ export const ROLE_KEYWORDS: Readonly<Record<string, Role>> = {
   mech: 'mechanism',
   M: 'mechanism',
 };
-
-export const ACTIVITY_KEYWORDS: readonly string[] = ['activity', 'function'];
-
-export const META_KEYS: readonly string[] = [
-  'title',
-  'author',
-  'project',
-  'date',
-  'rev',
-  'status',
-  'purpose',
-  'viewpoint',
-  'page',
-  'font',
-];
 
 const NODE_NUMBER = /^A\d+$/;
 
@@ -63,45 +51,7 @@ export function parse(source: string): DocumentAst {
   return new Parser(tokenize(source)).document();
 }
 
-function describe(t: Token): string {
-  switch (t.kind) {
-    case 'eof':
-      return 'end of file';
-    case 'string':
-      return `string "${t.text}"`;
-    case 'word':
-      return `'${t.text}'`;
-    default:
-      return `'${t.kind}'`;
-  }
-}
-
-class Parser {
-  private readonly tokens: Token[];
-  private pos = 0;
-
-  constructor(tokens: Token[]) {
-    this.tokens = tokens;
-  }
-
-  private peek(offset = 0): Token {
-    return this.tokens[Math.min(this.pos + offset, this.tokens.length - 1)]!;
-  }
-
-  private next(): Token {
-    const t = this.peek();
-    if (t.kind !== 'eof') this.pos++;
-    return t;
-  }
-
-  private fail(message: string, span: Span, hint?: string): never {
-    throw new Idef0Error([error(message, span, hint)]);
-  }
-
-  private isWord(t: Token, words: readonly string[]): boolean {
-    return t.kind === 'word' && words.includes(t.text);
-  }
-
+class Parser extends TokenReader {
   document(): DocumentAst {
     const doc: DocumentAst = { meta: [], activities: [] };
     for (;;) {
@@ -115,8 +65,10 @@ class Parser {
         doc.meta.push(this.meta());
       } else if (t.kind === 'word' && Object.hasOwn(ROLE_KEYWORDS, t.text)) {
         this.fail(`'${t.text}' must be inside an activity`, t.span, `write it between the braces of an activity: activity "Name" { ${t.text} ... }`);
+      } else if (this.isWord(t, DATA_KEYWORDS)) {
+        this.fail(`'${t.text}' belongs to IDEF1X, but this is an IDEF0 model`, t.span, 'a file holds one model, in either IDEF0 or IDEF1X; put the data model in a file of its own');
       } else {
-        const suggestion = t.kind === 'word' ? closest(t.text, [...META_KEYS, ...ACTIVITY_KEYWORDS]) : undefined;
+        const suggestion = t.kind === 'word' ? closest(t.text, [...META_KEYS, ...ACTIVITY_KEYWORDS, ...DATA_KEYWORDS]) : undefined;
         this.fail(
           `expected a setting (${META_KEYS.join(', ')}) or an activity, found ${describe(t)}`,
           t.span,
@@ -124,26 +76,6 @@ class Parser {
         );
       }
     }
-  }
-
-  private meta(): MetaDecl {
-    const key = this.next();
-    const value = this.peek();
-    if (value.kind !== 'string' && value.kind !== 'word') {
-      this.fail(`expected a value after '${key.text}', found ${describe(value)}`, value.span, `for example: ${key.text} "..."`);
-    }
-    this.next();
-    return { key: key.text, value: value.text, keySpan: key.span, valueSpan: value.span };
-  }
-
-  private label(what: string): { text: string; span: Span } {
-    const t = this.peek();
-    if (t.kind === 'string' || t.kind === 'word') {
-      this.next();
-      return { text: t.text, span: t.span };
-    }
-    const hint = t.kind === '{' ? 'give the activity a name: activity "Name" { ... }' : undefined;
-    return this.fail(`expected ${what}, found ${describe(t)}`, t.span, hint);
   }
 
   private activity(): ActivityDecl {
@@ -156,7 +88,7 @@ class Parser {
       decl.node = first.text;
       decl.nodeSpan = first.span;
     }
-    const name = this.label('an activity name');
+    const name = this.label('an activity name', this.peek().kind === '{' ? 'give the activity a name: activity "Name" { ... }' : undefined);
     decl.name = name.text;
     decl.nameSpan = name.span;
 

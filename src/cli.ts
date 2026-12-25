@@ -4,13 +4,14 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname } from 'node:path';
 import { parseArgs } from 'node:util';
 import { formatDiagnostic, Idef0Error, type Diagnostic } from './diagnostics.ts';
-import { check, compile } from './index.ts';
-import { PAGE_SIZES, type PageSize } from './model.ts';
+import { check, checkIdef1x, compile, compileIdef1x, notationOf } from './index.ts';
+import { PAGE_SIZES, type PageSize } from './meta.ts';
 
-const HELP = `Usage: idef0 <model.idef0> [options]
+const HELP = `Usage: idef0 <model.idef0 | model.idef1x> [options]
 
-Compiles an IDEF0 model written in the idef0 DSL to a PDF with one page per diagram
-(A-0 context diagram first, then every decomposition in node order).
+Compiles an IDEF0 function model or an IDEF1X data model to PDF. An IDEF0 model gets one page
+per diagram: the A-0 context diagram first, then every decomposition in node order. An IDEF1X
+model gets one page per view. The text of the file tells which of the two it is.
 
 Options:
   -o, --output <file>  PDF to write (default: the input name with .pdf)
@@ -28,6 +29,28 @@ function version(): string {
 function report(diagnostics: readonly Diagnostic[], source: string, file: string): void {
   for (const d of diagnostics) console.error(`${formatDiagnostic(d, source, file)}\n`);
 }
+
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+
+/** What differs between the languages: what a page is called, and how to check and compile. */
+const LANGUAGES = {
+  idef0: {
+    page: 'diagram',
+    check(source: string) {
+      const { model, warnings } = check(source);
+      return { pages: model.diagrams.length, warnings };
+    },
+    compile,
+  },
+  idef1x: {
+    page: 'view',
+    check(source: string) {
+      const { model, warnings } = checkIdef1x(source);
+      return { pages: model.views.length, warnings };
+    },
+    compile: compileIdef1x,
+  },
+};
 
 async function main(argv: string[]): Promise<number> {
   let args;
@@ -79,25 +102,25 @@ async function main(argv: string[]): Promise<number> {
     return 1;
   }
 
+  // Only a source without a single statement needs its file name to tell the language.
+  const language = LANGUAGES[notationOf(source) ?? (extname(input).toLowerCase() === '.idef1x' ? 'idef1x' : 'idef0')];
   try {
     if (values.check) {
-      const { model, warnings } = check(source);
+      const { pages, warnings } = language.check(source);
       report(warnings, source, input);
-      console.error(`${input}: ok, ${model.diagrams.length} diagram${model.diagrams.length === 1 ? '' : 's'}${warnings.length ? `, ${warnings.length} warning${warnings.length === 1 ? '' : 's'}` : ''}`);
+      console.error(`${input}: ok, ${count(pages, language.page)}${warnings.length ? `, ${count(warnings.length, 'warning')}` : ''}`);
       return 0;
     }
     const output = values.output ?? `${input.slice(0, input.length - extname(input).length) || basename(input)}.pdf`;
-    const result = await compile(source, { page, font: values.font, baseDir: dirname(input) });
+    const result = await language.compile(source, { page, font: values.font, baseDir: dirname(input) });
     report(result.warnings, source, input);
     await writeFile(output, result.pdf);
-    const n = result.model.diagrams.length;
-    console.error(`wrote ${output} (${n} diagram${n === 1 ? '' : 's'})`);
+    console.error(`wrote ${output} (${count(result.layouts.length, language.page)})`);
     return 0;
   } catch (e) {
     if (e instanceof Idef0Error) {
       report(e.diagnostics, source, input);
-      const errors = e.diagnostics.filter((d) => d.severity === 'error').length;
-      console.error(`${input}: ${errors} error${errors === 1 ? '' : 's'}`);
+      console.error(`${input}: ${count(e.diagnostics.filter((d) => d.severity === 'error').length, 'error')}`);
       return 1;
     }
     console.error(`idef0: ${(e as Error).message}`);

@@ -3,13 +3,18 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>IDEF0 Editor</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='7' y='9' width='18' height='14' fill='white' stroke='black' stroke-width='2'/%3E%3Cpath d='M1 16h6M25 16h6M16 1v8M16 23v8' stroke='black' stroke-width='2'/%3E%3C/svg%3E" />
+    <title>IDEF Editor</title>
+    <meta name="description" content="Write IDEF0 function models and IDEF1X data models as text, and see the diagrams as you type." />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
     <header>
-      <h1>IDEF0 Editor</h1>
+      <h1>IDEF Editor</h1>
       <div class="actions">
         <button id="open" type="button" class="secondary" aria-keyshortcuts="Control+O Meta+O">Open</button>
         <button id="save" type="button" class="secondary" aria-keyshortcuts="Control+S Meta+S">Save</button>
@@ -17,7 +22,9 @@
       <span id="file-name" hidden></span>
       <span id="status" role="status"></span>
       <div class="actions end">
+        <button id="show-examples" type="button" class="secondary" popovertarget="examples">Examples</button>
         <button id="show-skill" type="button" class="secondary" aria-haspopup="dialog">Skill</button>
+        <button id="install" type="button" class="secondary" title="Install the editor as an app that also works offline" hidden>Install</button>
         <button id="download" type="button" disabled>Download PDF</button>
       </div>
     </header>
@@ -28,9 +35,17 @@
       </section>
       <section id="preview" aria-label="PDF preview"></section>
     </main>
+    <div id="examples" popover>
+      <button type="button" data-example="idef0"><strong>IDEF0</strong> The work of a furniture workshop</button>
+      <button type="button" data-example="idef1x"><strong>IDEF1X</strong> The data about its orders</button>
+    </div>
     <dialog id="skill" aria-labelledby="skill-title">
       <div class="bar">
         <h2 id="skill-title">Skill</h2>
+        <div class="tabs" role="group" aria-label="Language">
+          <button type="button" data-notation="idef0">IDEF0</button>
+          <button type="button" data-notation="idef1x">IDEF1X</button>
+        </div>
         <button type="button" class="secondary" data-action="copy">Copy</button>
         <button type="button" class="secondary" data-action="download">Download SKILL.md</button>
         <button type="button" class="close" data-action="close" aria-label="Close">×</button>
@@ -38,8 +53,9 @@
       <div class="skill-body prose">
         <p class="note">
           This guide is also a skill for AI assistants: paste it into a chat, or save it as
-          <code>~/.claude/skills/idef0/SKILL.md</code> for Claude Code.
+          <code class="skill-path"></code> for Claude Code.
         </p>
+        <div class="guide"></div>
       </div>
     </dialog>
     <script type="module" src="./main.ts"></script>

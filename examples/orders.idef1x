@@ -1,0 +1,64 @@
+# The orders of a small furniture workshop, modelled in IDEF1X.
+# Compile with:  idef0 examples/orders.idef1x   (or: node src/cli.ts examples/orders.idef1x)
+
+title     "Workshop Orders"
+author    "M. Petrov"
+project   "Workshop data model"
+date      "2026-12-25"
+rev       "1"
+status    draft
+purpose   "Show what the workshop records about an order, from the customer to the materials and the payment."
+viewpoint "Workshop manager"
+
+entity "Customer" {
+  key       "customer-no"
+  attribute "customer-name", "email" (AK1), "phone" (O)
+}
+
+entity "Order" {
+  key       "order-no"
+  attribute "order-date", "due-date" (O)
+}
+
+entity "Order Line" {
+  key       "line-no"            # order-no comes from Order
+  attribute "quantity", "agreed-price"
+}
+
+entity "Product" {
+  key       "product-code"
+  attribute "product-name" (AK1), "list-price"
+}
+
+entity "Material" {
+  key       "material-code"
+  attribute "material-name", "unit"
+}
+
+entity "Product Material" {      # one line of a bill of materials: its key is all migrated
+  attribute "amount-needed"
+}
+
+entity "Carpenter" {
+  key       "carpenter-no"
+  attribute "carpenter-name", "hired-on"
+}
+
+entity "Payment" {
+  key       "payment-no"
+  attribute "amount", "payment-date", "payment-method"
+}
+
+entity "Card Payment"  { attribute "card-type", "approval-code" }
+entity "Bank Transfer" { attribute "account-no", "bank-reference" (O) }
+
+relation "Customer"  "places / is placed by"        "Order"
+relation "Order"     "consists of"                  "Order Line"       identifying P
+relation "Product"   "is ordered on"                "Order Line"
+relation "Product"   "is made of"                   "Product Material" identifying P
+relation "Material"  "goes into"                    "Product Material" identifying
+relation "Carpenter" "builds"                       "Order"            optional
+relation "Carpenter" "supervises"                   "Carpenter"        optional role "carpenter-no" as "supervisor-no"
+relation "Order"     "is paid with / pays for"      "Payment"
+
+category "Payment" by "payment-method" into "Card Payment", "Bank Transfer" complete

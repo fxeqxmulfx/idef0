@@ -1,8 +1,10 @@
 /** Finding font files on disk, for the Node API and the command line. */
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import type { DataModel } from './idef1x/model.ts';
 import type { Model } from './model.ts';
-import { needsUnicodeFont, type FontFiles } from './pdf.ts';
+import { needsUnicodeFont } from './pdf.ts';
+import type { FontFiles } from './text.ts';
 
 export interface FontOptions {
   /** TrueType/OpenType font for all text. Overrides the model's `font` setting. */
@@ -28,7 +30,7 @@ const UNICODE_FONTS: [string, string][] = [
  * The fonts to embed for a model: the font asked for, else a Unicode font found on the system
  * when the text needs one, else none (the PDF then uses the built-in Helvetica).
  */
-export function findFonts(model: Model, options: FontOptions = {}): FontFiles | undefined {
+export function findFonts(model: Model | DataModel, options: FontOptions = {}): FontFiles | undefined {
   const custom = options.font ?? (model.meta.font && options.baseDir ? resolve(options.baseDir, model.meta.font) : model.meta.font);
   if (custom) {
     if (!existsSync(custom)) throw new Error(`font file not found: ${custom}`);

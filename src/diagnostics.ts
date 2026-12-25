@@ -19,7 +19,7 @@ export interface Diagnostic {
   hint?: string;
 }
 
-/** Thrown when a model cannot be compiled. Carries every diagnostic found, warnings included. */
+/** Thrown when an IDEF0 or IDEF1X model cannot be compiled. Carries every diagnostic found, warnings included. */
 export class Idef0Error extends Error {
   readonly diagnostics: Diagnostic[];
 
@@ -27,7 +27,7 @@ export class Idef0Error extends Error {
     const errors = diagnostics.filter((d) => d.severity === 'error');
     const first = errors[0] ?? diagnostics[0];
     const more = errors.length > 1 ? ` (and ${errors.length - 1} more error${errors.length > 2 ? 's' : ''})` : '';
-    super((first ? first.message : 'invalid IDEF0 model') + more);
+    super((first ? first.message : 'invalid model') + more);
     this.name = 'Idef0Error';
     this.diagnostics = diagnostics;
   }

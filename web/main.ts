@@ -1,19 +1,37 @@
 /**
  * The editor page: model source on the left, the compiled PDF on the right. Everything runs
  * in the browser; the PDF is recompiled shortly after each change. The source can be opened
- * from and saved to .idef0 files.
+ * from and saved to .idef0 and .idef1x files; its text tells which of the two languages it is in.
  */
 import boldFontUrl from 'dejavu-fonts-ttf/ttf/DejaVuSans-Bold.ttf?url';
 import regularFontUrl from 'dejavu-fonts-ttf/ttf/DejaVuSans.ttf?url';
 import * as pdfjs from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import example from '../examples/workshop.idef0?raw';
-import { analyze, Idef0Error, needsUnicodeFont, parse, renderPdf, type Diagnostic, type FontFiles, type Model } from '../src/browser.ts';
+import orders from '../examples/orders.idef1x?raw';
+import workshop from '../examples/workshop.idef0?raw';
+import {
+  analyze,
+  analyzeIdef1x,
+  Idef0Error,
+  needsUnicodeFont,
+  notationOf,
+  parse,
+  parseIdef1x,
+  renderIdef1x,
+  renderPdf,
+  type Diagnostic,
+  type FontFiles,
+  type MetaDecl,
+  type Notation,
+} from '../src/browser.ts';
 import { createEditor } from './editor.ts';
 import { downloadFile, openFile, saveFile, type ModelFile } from './files.ts';
+import { setUpInstall } from './install.ts';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
+const APP = 'IDEF Editor';
+const EXAMPLES: Record<Notation, string> = { idef0: workshop, idef1x: orders };
 const STORAGE_KEY = 'idef0-editor.source';
 /** Pause after typing before the model is recompiled, in ms. */
 const DEBOUNCE = 300;
@@ -25,9 +43,10 @@ const download = element<HTMLButtonElement>('#download');
 const fileLabel = element<HTMLElement>('#file-name');
 const openButton = element<HTMLButtonElement>('#open');
 const saveButton = element<HTMLButtonElement>('#save');
+const examples = element<HTMLElement>('#examples');
 
-/** The last PDF compiled without errors, and its model. */
-let current: { bytes: Uint8Array<ArrayBuffer>; model: Model } | undefined;
+/** The last PDF compiled without errors, and the title of its model. */
+let current: { bytes: Uint8Array<ArrayBuffer>; title: string } | undefined;
 /** The file the source was opened from or last saved to, and the text it got. */
 let file: (ModelFile & { saved: string }) | undefined;
 /** DejaVu Sans, fetched the first time a model has text that Helvetica cannot show. */
@@ -37,7 +56,7 @@ let compiles = 0;
 let renders = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-const editor = createEditor(element('#editor'), restore() ?? example, (text) => {
+const editor = createEditor(element('#editor'), restore() ?? workshop, (text) => {
   store(text);
   showFile(text);
   clearTimeout(timer);
@@ -61,40 +80,88 @@ document.addEventListener(
   { capture: true },
 );
 const mod = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘' : 'Ctrl+';
-openButton.title = `Open a .idef0 file (${mod}O)`;
-saveButton.title = `Save the model to a .idef0 file (${mod}S; Shift+${mod}S to save as a new file)`;
+openButton.title = `Open a .idef0 or .idef1x file (${mod}O)`;
+saveButton.title = `Save the model to a file (${mod}S; Shift+${mod}S to save as a new file)`;
 element('#show-skill').addEventListener('click', async () => {
   const { showSkill } = await import('./skill.ts');
-  showSkill(element<HTMLDialogElement>('#skill'));
+  showSkill(element<HTMLDialogElement>('#skill'), notation());
 });
+examples.addEventListener('beforetoggle', () => {
+  // Under its button, and inside the window.
+  const { left, bottom } = element('#show-examples').getBoundingClientRect();
+  examples.style.left = `${Math.max(8, Math.min(left, innerWidth - 268))}px`;
+  examples.style.top = `${bottom + 4}px`;
+});
+for (const button of examples.querySelectorAll<HTMLButtonElement>('button[data-example]')) {
+  button.addEventListener('click', () => {
+    examples.hidePopover();
+    openExample(button.dataset.example as Notation);
+  });
+}
+setUpInstall(element<HTMLButtonElement>('#install'));
 new ResizeObserver(whenWidthChanges(preview, () => current && void show(current.bytes))).observe(preview);
 void update();
+
+/** The language of the source. An empty one counts as IDEF0. */
+function notation(): Notation {
+  return notationOf(editor.text()) ?? 'idef0';
+}
+
+/** A checked model of either language, ready to be rendered. */
+interface Checked {
+  warnings: Diagnostic[];
+  title: string;
+  pages: string;
+  needsFont: boolean;
+  render(fonts?: FontFiles): Promise<{ pdf: Uint8Array<ArrayBuffer> }>;
+}
+
+function check(source: string): Checked {
+  if (notationOf(source) === 'idef1x') {
+    const ast = parseIdef1x(source);
+    const { model, warnings } = analyzeIdef1x(ast);
+    return {
+      warnings: [...warnings, ...fontWarning(ast.meta)],
+      title: model.meta.title ?? '',
+      pages: count(model.views.length, 'view'),
+      needsFont: needsUnicodeFont(model),
+      render: (fonts) => renderIdef1x(model, { fonts }),
+    };
+  }
+  const ast = parse(source);
+  const { model, warnings } = analyze(ast);
+  return {
+    warnings: [...warnings, ...fontWarning(ast.meta)],
+    title: model.meta.title ?? model.top.name,
+    pages: count(model.diagrams.length, 'diagram'),
+    needsFont: needsUnicodeFont(model),
+    render: (fonts) => renderPdf(model, { fonts }),
+  };
+}
+
+function fontWarning(meta: readonly MetaDecl[]): Diagnostic[] {
+  const font = meta.find((m) => m.key === 'font');
+  if (!font) return [];
+  const message = 'the font setting only works on the command line; here the PDF uses Helvetica, or DejaVu Sans if the text has characters Helvetica lacks';
+  return [{ severity: 'warning', message, span: font.keySpan }];
+}
 
 async function update(): Promise<void> {
   const run = ++compiles;
   try {
-    const ast = parse(editor.text());
-    const { model, warnings } = analyze(ast);
-    const font = ast.meta.find((m) => m.key === 'font');
-    if (font) {
-      warnings.push({
-        severity: 'warning',
-        message: 'the font setting only works on the command line; here the PDF uses Helvetica, or DejaVu Sans if the text has characters Helvetica lacks',
-        span: font.keySpan,
-      });
-    }
+    const { warnings, title, pages, needsFont, render } = check(editor.text());
     let fonts: FontFiles | undefined;
-    if (needsUnicodeFont(model)) {
+    if (needsFont) {
       if (!unicodeFontsLoaded) status.textContent = 'Loading a font for non-Latin text…';
       fonts = await loadUnicodeFonts();
     }
     if (run !== compiles) return;
-    const { pdf } = await renderPdf(model, { fonts });
+    const { pdf } = await render(fonts);
     if (run !== compiles) return;
-    current = { bytes: pdf, model };
+    current = { bytes: pdf, title };
     download.disabled = false;
     download.title = '';
-    report(warnings, `${count(model.diagrams.length, 'diagram')}`);
+    report(warnings, pages);
     await show(pdf);
     preview.classList.remove('stale');
   } catch (e) {
@@ -211,11 +278,18 @@ async function open(): Promise<void> {
   }
 }
 
+/** Replaces the source with an example, which belongs to no file; this too can be undone. */
+function openExample(which: Notation): void {
+  editor.replace(EXAMPLES[which]);
+  file = undefined;
+  showFile(editor.text());
+}
+
 /** Saves the source to its file, or asks where to save it the first time and when `asNew`. */
 async function save(asNew = false): Promise<void> {
   const text = editor.text();
   try {
-    const saved = await saveFile(text, { name: `${baseName()}.idef0`, handle: asNew ? undefined : file?.handle });
+    const saved = await saveFile(text, { name: `${baseName()}.${notation()}`, handle: asNew ? undefined : file?.handle });
     if (!saved) return;
     file = { ...saved, saved: text };
     showFile(editor.text());
@@ -235,7 +309,7 @@ function showFile(text: string): void {
     mark.setAttribute('aria-hidden', 'true');
     fileLabel.append(mark, span('visually-hidden', '(unsaved changes)'));
   }
-  document.title = file ? `${edited ? '• ' : ''}${file.name} – IDEF0 Editor` : 'IDEF0 Editor';
+  document.title = file ? `${edited ? '• ' : ''}${file.name} – ${APP}` : APP;
 }
 
 function fileProblem(action: 'open' | 'save', e: unknown): void {
@@ -246,8 +320,7 @@ function fileProblem(action: 'open' | 'save', e: unknown): void {
 /** The name for files made from the source: its file's name, or else the model's title. */
 function baseName(): string {
   if (file) return file.name.replace(/\.[^.]*$/, '') || 'model';
-  const title = current ? (current.model.meta.title ?? current.model.top.name) : '';
-  return title.replace(/\s+/g, ' ').replace(/[\\/:*?"<>|]/g, '').trim() || 'model';
+  return (current?.title ?? '').replace(/\s+/g, ' ').replace(/[\\/:*?"<>|]/g, '').trim() || 'model';
 }
 
 function count(n: number, noun: string): string {

@@ -1,36 +1,57 @@
 /**
- * The Skill dialog: a short guide to writing IDEF0 models in this language. The guide is
- * skill/SKILL.md, which is also an Agent Skill, so the dialog offers it for copying and saving.
- * This module is loaded the first time the dialog opens.
+ * The Skill dialog: short guides to writing IDEF0 and IDEF1X models. Each guide is a SKILL.md,
+ * which is also an Agent Skill, so the dialog offers it for copying and saving. This module is
+ * loaded the first time the dialog opens.
  */
 import { marked } from 'marked';
-import skill from '../skill/SKILL.md?raw';
+import idef0 from '../skill/SKILL.md?raw';
+import idef1x from '../skill/idef1x/SKILL.md?raw';
+import type { Notation } from '../src/browser.ts';
 import { downloadFile } from './files.ts';
+
+const SKILLS: Record<Notation, string> = { idef0, idef1x };
 
 /** The YAML block at the top of a skill file, which tells an AI assistant when to use it. */
 const FRONT_MATTER = /^---\n[\s\S]*?\n---\n/;
 
 let ready = false;
+let shown: Notation = 'idef0';
 
-/** Opens the dialog, filling it in the first time. */
-export function showSkill(dialog: HTMLDialogElement): void {
+/** Opens the dialog with the guide to one of the languages, setting it up the first time. */
+export function showSkill(dialog: HTMLDialogElement, notation: Notation): void {
   if (!ready) {
     setUp(dialog);
     ready = true;
   }
+  show(dialog, notation);
   dialog.showModal();
 }
 
-function setUp(dialog: HTMLDialogElement): void {
-  const body = dialog.querySelector<HTMLElement>('.skill-body');
-  if (!body) throw new Error('missing .skill-body');
-  // SKILL.md is part of this site, so its HTML can be used as it is. It goes after the note.
-  body.insertAdjacentHTML('beforeend', marked.parse(skill.replace(FRONT_MATTER, ''), { async: false }));
+function show(dialog: HTMLDialogElement, notation: Notation): void {
+  shown = notation;
+  // The guides are part of this site, so their HTML can be used as it is.
+  find(dialog, '.guide').innerHTML = marked.parse(SKILLS[notation].replace(FRONT_MATTER, ''), { async: false });
+  find(dialog, '.skill-path').textContent = `~/.claude/skills/${notation}/SKILL.md`;
+  find(dialog, '.skill-body').scrollTop = 0;
+  for (const tab of dialog.querySelectorAll<HTMLButtonElement>('button[data-notation]')) {
+    tab.setAttribute('aria-pressed', String(tab.dataset.notation === notation));
+  }
+}
 
+function find(dialog: HTMLDialogElement, selector: string): HTMLElement {
+  const found = dialog.querySelector<HTMLElement>(selector);
+  if (!found) throw new Error(`missing ${selector}`);
+  return found;
+}
+
+function setUp(dialog: HTMLDialogElement): void {
+  for (const tab of dialog.querySelectorAll<HTMLButtonElement>('button[data-notation]')) {
+    tab.addEventListener('click', () => show(dialog, tab.dataset.notation as Notation));
+  }
   for (const button of dialog.querySelectorAll<HTMLButtonElement>('button[data-action]')) {
     const action = button.dataset.action;
     if (action === 'copy') button.addEventListener('click', () => void copy(button));
-    if (action === 'download') button.addEventListener('click', () => downloadFile(skill, 'SKILL.md', 'text/markdown'));
+    if (action === 'download') button.addEventListener('click', () => downloadFile(SKILLS[shown], 'SKILL.md', 'text/markdown'));
     if (action === 'close') button.addEventListener('click', () => dialog.close());
   }
 
@@ -46,7 +67,7 @@ function setUp(dialog: HTMLDialogElement): void {
 async function copy(button: HTMLButtonElement): Promise<void> {
   const label = 'Copy';
   try {
-    await navigator.clipboard.writeText(skill);
+    await navigator.clipboard.writeText(SKILLS[shown]);
     button.textContent = 'Copied';
   } catch {
     button.textContent = 'Copy failed';

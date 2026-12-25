@@ -1,26 +1,7 @@
 import type { ActivityDecl, DocumentAst, Role } from './ast.ts';
 import { error, Idef0Error, warning, type Diagnostic, type Span } from './diagnostics.ts';
+import { buildMeta, type Meta } from './meta.ts';
 import { closest, flatLabel, labelKey, normalizeLabel } from './util.ts';
-
-export type Status = 'working' | 'draft' | 'recommended' | 'publication';
-export const STATUSES: readonly Status[] = ['working', 'draft', 'recommended', 'publication'];
-
-export type PageSize = 'A4' | 'A3' | 'letter' | 'tabloid';
-export const PAGE_SIZES: readonly PageSize[] = ['A4', 'A3', 'letter', 'tabloid'];
-
-export interface Meta {
-  title?: string;
-  author?: string;
-  project?: string;
-  date?: string;
-  rev?: string;
-  status: Status;
-  purpose?: string;
-  viewpoint?: string;
-  page: PageSize;
-  /** Path to a TrueType/OpenType font used for all text. */
-  font?: string;
-}
 
 /** An arrow attachment on an activity box. */
 export interface Icom {
@@ -120,7 +101,7 @@ function article(role: Role): string {
 export function analyze(doc: DocumentAst): AnalysisResult {
   const errors: Diagnostic[] = [];
   const warnings: Diagnostic[] = [];
-  const meta = buildMeta(doc, errors);
+  const meta = buildMeta(doc.meta, errors);
 
   const topDecl = doc.activities[0];
   if (!topDecl) {
@@ -138,7 +119,22 @@ export function analyze(doc: DocumentAst): AnalysisResult {
     );
   }
 
+  const missing = (['purpose', 'viewpoint'] as const).filter((key) => !meta[key]);
+  if (missing.length > 0) {
+    warnings.push(
+      warning(
+        `the model has no ${missing.join(' and no ')}; IDEF0 requires a purpose and a viewpoint on the A-0 diagram`,
+        undefined,
+        `for example: ${missing.map((key) => (key === 'purpose' ? 'purpose "Show where delays come from"' : 'viewpoint "Workshop manager"')).join(' and ')}`,
+      ),
+    );
+  }
+
   const top = buildActivity(topDecl, null, 'A0', errors, warnings);
+  if (top.children.length === 0) {
+    warnings.push(warning(`A0 "${top.name}" is not decomposed; IDEF0 requires an A0 diagram with 3 to 6 activities`, topDecl.nameSpan));
+  }
+  checkNames(top, warnings);
   const diagrams: DiagramSpec[] = [buildContext(top)];
   const visit = (a: Activity) => {
     if (a.children.length === 0) return;
@@ -149,51 +145,6 @@ export function analyze(doc: DocumentAst): AnalysisResult {
 
   if (errors.length > 0) throw new Idef0Error([...errors, ...warnings]);
   return { model: { meta, top, diagrams }, warnings };
-}
-
-function buildMeta(doc: DocumentAst, errors: Diagnostic[]): Meta {
-  const meta: Meta = { status: 'working', page: 'A4' };
-  const seen = new Set<string>();
-  for (const m of doc.meta) {
-    if (seen.has(m.key)) {
-      errors.push(error(`'${m.key}' is set more than once`, m.keySpan));
-      continue;
-    }
-    seen.add(m.key);
-    const value = m.value.trim();
-    switch (m.key) {
-      case 'status': {
-        const status = STATUSES.find((s) => s === value.toLowerCase());
-        if (status) meta.status = status;
-        else {
-          const guess = closest(value, STATUSES);
-          errors.push(
-            error(`unknown status "${value}"`, m.valueSpan, `use one of: ${STATUSES.join(', ')}${guess ? ` (did you mean '${guess}'?)` : ''}`),
-          );
-        }
-        break;
-      }
-      case 'page': {
-        const page = PAGE_SIZES.find((p) => p.toLowerCase() === value.toLowerCase());
-        if (page) meta.page = page;
-        else errors.push(error(`unknown page size "${value}"`, m.valueSpan, `use one of: ${PAGE_SIZES.join(', ')}`));
-        break;
-      }
-      case 'title':
-      case 'author':
-      case 'project':
-      case 'date':
-      case 'rev':
-      case 'purpose':
-      case 'viewpoint':
-      case 'font':
-        meta[m.key] = m.key === 'font' ? value : normalizeLabel(m.value);
-        break;
-      default:
-        errors.push(error(`unknown setting '${m.key}'`, m.keySpan));
-    }
-  }
-  return meta;
 }
 
 function buildActivity(
@@ -267,15 +218,46 @@ function buildActivity(
 
   const count = decl.children.length;
   if (count > 9) {
-    errors.push(error(`${who} has ${count} sub-activities; at most 9 can be numbered`, decl.nameSpan, 'IDEF0 recommends 3 to 6 boxes per diagram'));
+    errors.push(error(`${who} has ${count} sub-activities; at most 9 can be numbered`, decl.nameSpan, 'IDEF0 requires 3 to 6 boxes per diagram'));
   } else if (count > 0 && (count < 3 || count > 6)) {
-    warnings.push(warning(`${who} is decomposed into ${count} ${count === 1 ? 'activity' : 'activities'}; IDEF0 recommends 3 to 6`, decl.nameSpan));
+    warnings.push(warning(`${who} is decomposed into ${count} ${count === 1 ? 'activity' : 'activities'}; IDEF0 requires 3 to 6`, decl.nameSpan));
   }
   decl.children.forEach((child, k) => {
     const childNode = node === 'A0' ? `A${k + 1}` : `${node}${k + 1}`;
     activity.children.push(buildActivity(child, activity, childNode, errors, warnings));
   });
   return activity;
+}
+
+/** Words that say nothing as a whole name or label (FIPS 183: 3.3.3 rule 15, 3.2.2.3 rule 5). */
+const EMPTY_WORDS = new Set(['function', 'activity', 'process', 'input', 'output', 'control', 'mechanism', 'call']);
+
+/** Warns about names and labels that say nothing, and about boxes of one diagram with the same name. */
+function checkNames(top: Activity, warnings: Diagnostic[]): void {
+  const reported = new Set<string>();
+  const visit = (a: Activity) => {
+    if (EMPTY_WORDS.has(labelKey(a.name))) {
+      warnings.push(warning(`${a.node} is only called "${a.name}", which IDEF0 does not allow as a name`, a.span, 'say what the activity does, with a verb phrase such as "Bake Bread"'));
+    }
+    for (const icom of a.icoms) {
+      // An arrow appears at every box it touches; once is enough.
+      if (!EMPTY_WORDS.has(icom.key) || reported.has(icom.key)) continue;
+      reported.add(icom.key);
+      warnings.push(warning(`an arrow of ${a.node} is only called "${icom.label}", which IDEF0 does not allow as a label`, icom.span, 'say what the arrow carries, with a noun phrase such as "Fresh Bread"'));
+    }
+    const first = new Map<string, Activity>();
+    for (const child of a.children) {
+      const key = labelKey(child.name);
+      const same = first.get(key);
+      if (same && key !== '') {
+        warnings.push(warning(`${same.node} and ${child.node} are both called "${flatLabel(child.name)}"; names on one diagram should differ`, child.span, 'say how the two activities differ'));
+      } else {
+        first.set(key, child);
+      }
+      visit(child);
+    }
+  };
+  visit(top);
 }
 
 /** Does the decomposition of the ICOM's owner pick this arrow up? */

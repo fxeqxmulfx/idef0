@@ -64,9 +64,10 @@ activity "Run Bakery" {
 
 ## Syntax
 
-- Settings come first, one per line: `title`, `author`, `project`, `date`, `rev`, `status`
-  (`working`, `draft`, `recommended` or `publication`), `purpose`, `viewpoint` and `page`
-  (`A4`, `A3`, `letter` or `tabloid`).
+- Settings come first, one per line: `title`, `author`, `project`, `abbreviation` (a short name
+  for the model, shown before node numbers), `date`, `rev`, `status` (`working`, `draft`,
+  `recommended` or `publication`), `purpose`, `viewpoint` and `page` (`A4`, `A3`, `letter` or
+  `tabloid`).
 - Then exactly one top-level `activity`. An activity nested inside another is part of its
   decomposition. There can be at most 9 at one level.
 - Inside an activity, `input`, `control`, `output` and `mechanism` (or `I`, `C`, `O`, `M`) are
@@ -98,7 +99,10 @@ sub-activities, it means the arrow is left out of the decomposition.
 
 ## Before you finish
 
+- The model has a `purpose` and a `viewpoint`, and every decomposition has 3 to 6 activities.
 - Every activity has at least one control and at least one output.
+- No name or label is only a word like "Process" or "Input", and no two activities of one
+  decomposition have the same name.
 - Each label is spelled the same way everywhere it appears.
 - Something that is changed or used up is an input; a rule or plan that only steers is a control.
 - Feedback is fine: a later step's output can control an earlier step, as "Customer Feedback"

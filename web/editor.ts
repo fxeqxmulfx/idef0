@@ -1,4 +1,4 @@
-/** The source editor: CodeMirror with IDEF0 highlighting, indentation, folding and problems. */
+/** The source editor: CodeMirror with IDEF0 and IDEF1X highlighting, indentation, folding and problems. */
 import { foldService, HighlightStyle, StreamLanguage, syntaxHighlighting, type StreamParser } from '@codemirror/language';
 import { lintGutter, setDiagnostics, type Diagnostic as Mark } from '@codemirror/lint';
 import { Compartment, EditorState } from '@codemirror/state';
@@ -6,7 +6,10 @@ import { EditorView } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
 import { basicSetup } from 'codemirror';
 import type { Diagnostic, Span } from '../src/browser.ts';
-import { ACTIVITY_KEYWORDS, META_KEYS, ROLE_KEYWORDS } from '../src/parser.ts';
+import { CARDINALITY } from '../src/idef1x/cardinality.ts';
+import { ATTRIBUTE_LIST_KEYWORDS, DATA_META_KEYS, MODIFIER_KEYWORDS } from '../src/idef1x/parser.ts';
+import { ACTIVITY_KEYWORDS, DATA_KEYWORDS } from '../src/notation.ts';
+import { ROLE_KEYWORDS } from '../src/parser.ts';
 
 export interface Editor {
   text(): string;
@@ -27,7 +30,7 @@ export function createEditor(parent: HTMLElement, doc: string, onChange: (text: 
       doc,
       extensions: [
         basicSetup,
-        StreamLanguage.define(idef0),
+        StreamLanguage.define(idef),
         foldBraces,
         syntaxHighlighting(highlightStyle),
         lintGutter(),
@@ -69,7 +72,7 @@ export function createEditor(parent: HTMLElement, doc: string, onChange: (text: 
 }
 
 // ---------------------------------------------------------------------------------------------
-// The language
+// The languages: one tokenizer reads both, as only one of them has each keyword.
 
 interface State {
   depth: number;
@@ -80,16 +83,27 @@ interface State {
   afterComma: boolean;
   /** The last token was `activity`, so a node number may follow. */
   afterActivity: boolean;
+  /** Inside the braces of an entity, or in the marks in parentheses after an attribute. */
+  inEntity: boolean;
+  inMarks: boolean;
+  /** Names still to come in an IDEF1X statement before `identifying`, `into` and the like can. */
+  names: number;
 }
 
 const ACTIVITY = new Set(ACTIVITY_KEYWORDS);
-const SETTINGS = new Set(META_KEYS);
+const SETTINGS = new Set(DATA_META_KEYS);
+/** IDEF1X statements and the number of names each starts with. */
+const DATA = new Map(DATA_KEYWORDS.map((word) => [word, word.startsWith('relation') ? 3 : 1]));
+const MODIFIERS = new Set(MODIFIER_KEYWORDS);
+/** These are not followed by a name. */
+const PLAIN_MODIFIERS = new Set(['identifying', 'optional', 'many-to-many', 'complete']);
+const ATTRIBUTE_LISTS = new Set(ATTRIBUTE_LIST_KEYWORDS);
 const STOP = new Set([' ', '\t', '{', '}', '(', ')', ',', ';', '"']);
 
 /** Tokens as the lexer reads them; keywords count only where the parser takes them as such. */
-const idef0: StreamParser<State> = {
-  name: 'idef0',
-  startState: () => ({ depth: 0, inComment: false, atStatement: true, afterComma: false, afterActivity: false }),
+const idef: StreamParser<State> = {
+  name: 'idef',
+  startState: () => ({ depth: 0, inComment: false, atStatement: true, afterComma: false, afterActivity: false, inEntity: false, inMarks: false, names: 0 }),
   copyState: (s) => ({ ...s }),
   token(stream, state) {
     if (stream.sol() && !state.afterComma) state.atStatement = true;
@@ -126,13 +140,20 @@ const idef0: StreamParser<State> = {
       state.atStatement = true;
       state.afterComma = false;
       state.afterActivity = false;
+      state.inMarks = false;
+      state.names = 0;
+      if (state.depth === 0) state.inEntity = false;
       return c === ';' ? 'punctuation' : 'brace';
     }
     if (c === ',') {
       state.afterComma = true;
+      state.names = 1;
       return 'punctuation';
     }
-    if (c === '(' || c === ')') return 'paren';
+    if (c === '(' || c === ')') {
+      state.inMarks = state.inEntity && c === '(';
+      return 'paren';
+    }
 
     // A word: up to a space, punctuation, a quote or a comment.
     while (!stream.eol()) {
@@ -150,13 +171,26 @@ const idef0: StreamParser<State> = {
       state.afterActivity = false;
       return 'number';
     }
-    if (atStatement && state.depth > 0 && Object.hasOwn(ROLE_KEYWORDS, word)) {
+    if (state.inMarks) return 'number';
+    if (atStatement && state.depth > 0 && (state.inEntity ? ATTRIBUTE_LISTS.has(word) : Object.hasOwn(ROLE_KEYWORDS, word))) {
       Object.assign(state, { atStatement: false, afterComma: false });
       return 'typeName';
     }
     if (atStatement && state.depth === 0 && SETTINGS.has(word)) {
-      Object.assign(state, { atStatement: false, afterComma: false });
+      Object.assign(state, { atStatement: false, afterComma: false, names: 1 });
       return 'propertyName';
+    }
+    if (state.depth === 0 && (atStatement || state.names === 0)) {
+      const names = DATA.get(word);
+      if (names !== undefined) {
+        Object.assign(state, { atStatement: false, afterComma: false, names, inEntity: word === 'entity' });
+        return 'keyword';
+      }
+      if (state.names === 0 && MODIFIERS.has(word)) {
+        Object.assign(state, { atStatement: false, afterComma: false, names: PLAIN_MODIFIERS.has(word) ? 0 : 1 });
+        return 'typeName';
+      }
+      if (state.names === 0 && CARDINALITY.test(word)) return 'number';
     }
     return label(state);
   },
@@ -172,11 +206,11 @@ const idef0: StreamParser<State> = {
 
 /** A label, name or setting value, quoted or not. */
 function label(state: State): string {
-  Object.assign(state, { atStatement: false, afterComma: false, afterActivity: false });
+  Object.assign(state, { atStatement: false, afterComma: false, afterActivity: false, names: Math.max(0, state.names - 1) });
   return 'string';
 }
 
-/** Folds an activity's body: from its `{` to the `}` indented like the line that opens it. */
+/** Folds the body of an activity or entity: from its `{` to the `}` indented like the line that opens it. */
 const foldBraces = foldService.of((state, lineStart) => {
   const line = state.doc.lineAt(lineStart);
   const open = line.text.lastIndexOf('{');

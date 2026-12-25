@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { ActivityDecl, DocumentAst } from '../src/ast.ts';
-import { activity, model, toSource, tunnel } from '../src/builder.ts';
+import { activity, model, tunnel } from '../src/builder.ts';
 import { formatDiagnostic } from '../src/diagnostics.ts';
 import { check, compile } from '../src/index.ts';
 import { parse } from '../src/parser.ts';
+import { toSource } from '../src/source.ts';
 import { diagnosticsOf, EXAMPLE } from './helpers.ts';
 
 /** The workshop example, built in code. */
@@ -103,7 +104,7 @@ describe('builder', () => {
   });
 
   it('reports problems without source positions', () => {
-    const doc = model({}, activity('Top', { input: 'A', output: 'B', control: 'C' }, [activity('Only', { input: 'X', output: 'B', control: 'C' })]));
+    const doc = model({ purpose: 'p', viewpoint: 'v' }, activity('Top', { input: 'A', output: 'B', control: 'C' }, [activity('Only', { input: 'X', output: 'B', control: 'C' })]));
     const diagnostics = diagnosticsOf(() => check(doc));
     const text = diagnostics.map((d) => formatDiagnostic(d, undefined, 'model')).join('\n');
     assert.match(text, /^model: error: A0 "Top" has an input "A", but none of its sub-activities uses it$/m);

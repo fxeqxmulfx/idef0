@@ -5,11 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { check, compile, Idef0Error } from '../src/index.ts';
+import { check, compile, compileIdef1x, Idef0Error } from '../src/index.ts';
 import { EXAMPLE } from './helpers.ts';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const EXAMPLE_FILE = fileURLToPath(new URL('../examples/workshop.idef0', import.meta.url));
+const ORDERS_FILE = fileURLToPath(new URL('../examples/orders.idef1x', import.meta.url));
 const work = mkdtempSync(join(tmpdir(), 'idef0-test-'));
 const DEJAVU = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
 const noDejaVu = existsSync(DEJAVU) ? false : 'DejaVu Sans is not installed here';
@@ -17,6 +19,14 @@ after(() => rmSync(work, { recursive: true, force: true }));
 
 /** Pages in a PDF: page objects, not the /Pages tree node. */
 const pageCount = (pdf: Buffer) => pdf.toString('latin1').match(/\/Type \/Page\b(?!s)/g)?.length ?? 0;
+
+/** The text of a page with its position, from the lower left corner. */
+async function textOf(pdf: Uint8Array, page: number): Promise<{ text: string; x: number; y: number }[]> {
+  const task = getDocument({ data: new Uint8Array(pdf), verbosity: 0 });
+  const { items } = await (await (await task.promise).getPage(page)).getTextContent();
+  await task.destroy();
+  return items.flatMap((i) => ('str' in i && i.str.trim() ? [{ text: i.str, x: i.transform[4] as number, y: i.transform[5] as number }] : []));
+}
 
 function cli(...args: string[]) {
   const r = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', cwd: work });
@@ -33,6 +43,15 @@ describe('compile', () => {
     const text = result.pdf.toString('latin1');
     // Bookmarks and named destinations let readers jump between levels.
     for (const node of ['A-0', 'A0', 'A3']) assert.ok(text.includes(`(${node})`), `destination ${node}`);
+  });
+
+  it('fills in the form: the parent diagram lower left in CONTEXT, the model in NODE', async () => {
+    const { pdf } = await compile(`abbreviation "WS"\n${EXAMPLE}`);
+    const a3 = await textOf(pdf, 3);
+    const at = (text: string) => a3.find((t) => t.text === text) ?? assert.fail(`no "${text}" among ${a3.map((t) => t.text).join(' | ')}`);
+    assert.ok(at('WS/A3').y < 60, 'node reference in the footer');
+    assert.ok(Math.abs(at('A0').x - at('CONTEXT:').x) < 1 && at('A0').y < at('CONTEXT:').y - 30, 'parent node under CONTEXT');
+    assert.ok((await textOf((await compile(EXAMPLE)).pdf, 1)).some((t) => t.text === 'A-0'));
   });
 
   it('honours the page size option', async () => {
@@ -84,6 +103,28 @@ describe('compile', () => {
   });
 });
 
+describe('compileIdef1x', () => {
+  const source = readFileSync(ORDERS_FILE, 'utf8');
+
+  it('renders one PDF page per view', async () => {
+    const one = await compileIdef1x(source);
+    assert.equal(pageCount(one.pdf), 1);
+    assert.deepEqual(one.warnings, []);
+    const two = await compileIdef1x(`${source}\nview "Ordering" shows "Customer", "Order", "Order Line"\nview "Paying" shows "Order", "Payment", "Card Payment", "Bank Transfer"`);
+    assert.equal(pageCount(two.pdf), 2);
+    assert.deepEqual(two.layouts.map((l) => l.view.name), ['Ordering', 'Paying']);
+    const text = two.pdf.toString('latin1');
+    for (const node of ['V1', 'V2']) assert.ok(text.includes(`(${node})`), `destination ${node}`);
+  });
+
+  it('honours the page size, and embeds a Unicode font where it is needed', { skip: noDejaVu }, async () => {
+    const { pdf } = await compileIdef1x('entity "Заказ" { key "номер" }', { page: 'A3' });
+    const text = pdf.toString('latin1');
+    assert.match(text, /\/MediaBox \[0 0 1190\.55\d* 841\.89\d*\]/);
+    assert.match(text, /\/BaseFont \/[A-Z]{6}\+DejaVuSans\b/);
+  });
+});
+
 describe('cli', () => {
   it('writes the PDF next to the input by default', () => {
     const input = join(work, 'model.idef0');
@@ -98,6 +139,18 @@ describe('cli', () => {
     const r = cli('--check', EXAMPLE_FILE);
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stderr, /ok, 3 diagrams/);
+  });
+
+  it('compiles IDEF1X, whatever the file is called', () => {
+    assert.match(cli('--check', ORDERS_FILE).stderr, /orders\.idef1x: ok, 1 view\n/);
+    const input = join(work, 'data.txt');
+    writeFileSync(input, 'entity A { key a }\nentity B { key b }\nrelation A has B\nview One shows A\nview Two shows A, B\n');
+    const r = cli(input);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stderr, /wrote .*data\.pdf \(2 views\)/);
+    // The name counts only when the text says nothing.
+    writeFileSync(join(work, 'empty.idef1x'), '# to do\n');
+    assert.match(cli(join(work, 'empty.idef1x')).stderr, /the model has no entity/);
   });
 
   it('prints diagnostics with a code frame and exits 1 on errors', () => {
@@ -136,7 +189,7 @@ describe('cli', () => {
   });
 
   it('prints help and version', () => {
-    assert.match(cli('--help').stdout, /^Usage: idef0 <model\.idef0>/);
+    assert.match(cli('--help').stdout, /^Usage: idef0 <model\.idef0 \| model\.idef1x>/);
     assert.match(cli('-v').stdout, /^\d+\.\d+\.\d+\n$/);
   });
 });
