@@ -22,12 +22,24 @@ import { renderIdef1x, type DataRenderOptions } from './idef1x/pdf.ts';
 // registered here. Its Node build loads them itself and has no such function.
 (pdfkit as unknown as { registerStdFonts?: (...fonts: object[]) => void }).registerStdFonts?.(Helvetica, HelveticaBold);
 
-export type { ActivityDecl, DocumentAst, IcomDecl, MetaDecl, Role } from './ast.ts';
-export { activity, model, tunnel, type Arrow, type Icoms, type Settings, type TunneledArrow } from './builder.ts';
+export type { ActivityDecl, BundleDecl, CallDecl, DocumentAst, IcomDecl, MetaDecl, NoteDecl, Role } from './ast.ts';
+export { activity, bundle, model, tunnel, withNote, type Arrow, type CallTarget, type Icoms, type Noted, type Settings, type TunneledArrow } from './builder.ts';
 export { formatDiagnostic, Idef0Error, type Diagnostic, type Span } from './diagnostics.ts';
-export { DEFAULT_STYLE, layoutDiagram, layoutModel, type DiagramLayout, type LayoutOptions, type LayoutStyle, type ModelLayoutOptions } from './layout.ts';
+export {
+  DEFAULT_STYLE,
+  layoutDiagram,
+  layoutModel,
+  type ArrowLabel,
+  type ArrowLayout,
+  type CallLayout,
+  type DiagramLayout,
+  type LayoutOptions,
+  type LayoutStyle,
+  type ModelLayoutOptions,
+  type NoteMark,
+} from './layout.ts';
 export { PAGE_POINTS, PAGE_SIZES, type PageSize } from './meta.ts';
-export { analyze, type Activity, type ArrowSpec, type DiagramSpec, type Model } from './model.ts';
+export { analyze, type Activity, type ArrowSpec, type Call, type DiagramSpec, type Model, type NoteSpec } from './model.ts';
 export { notationOf, type Notation } from './notation.ts';
 export { parse } from './parser.ts';
 export { needsUnicodeFont, renderPdf, type RenderOptions, type RenderResult } from './pdf.ts';

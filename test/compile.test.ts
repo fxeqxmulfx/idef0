@@ -6,8 +6,7 @@ import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { check, compile, compileIdef1x, Idef0Error } from '../src/index.ts';
-import { EXAMPLE } from './helpers.ts';
-import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { EXAMPLE, textOf } from './helpers.ts';
 
 const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const EXAMPLE_FILE = fileURLToPath(new URL('../examples/workshop.idef0', import.meta.url));
@@ -19,14 +18,6 @@ after(() => rmSync(work, { recursive: true, force: true }));
 
 /** Pages in a PDF: page objects, not the /Pages tree node. */
 const pageCount = (pdf: Buffer) => pdf.toString('latin1').match(/\/Type \/Page\b(?!s)/g)?.length ?? 0;
-
-/** The text of a page with its position, from the lower left corner. */
-async function textOf(pdf: Uint8Array, page: number): Promise<{ text: string; x: number; y: number }[]> {
-  const task = getDocument({ data: new Uint8Array(pdf), verbosity: 0 });
-  const { items } = await (await (await task.promise).getPage(page)).getTextContent();
-  await task.destroy();
-  return items.flatMap((i) => ('str' in i && i.str.trim() ? [{ text: i.str, x: i.transform[4] as number, y: i.transform[5] as number }] : []));
-}
 
 function cli(...args: string[]) {
   const r = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', cwd: work });
@@ -158,7 +149,7 @@ describe('cli', () => {
     writeFileSync(input, 'activity "A" {\n  inptu "x"\n}\n');
     const r = cli(input, '-o', join(work, 'broken.pdf'));
     assert.equal(r.code, 1);
-    assert.match(r.stderr, /broken\.idef0:2:3: error: expected input, control, output, mechanism or activity, found 'inptu'/);
+    assert.match(r.stderr, /broken\.idef0:2:3: error: expected input, control, output, mechanism, call, note or activity, found 'inptu'/);
     assert.match(r.stderr, /= hint: did you mean 'input'\?/);
   });
 

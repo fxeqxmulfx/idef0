@@ -151,6 +151,82 @@ activity "Sand and Finish" {
 }
 ```
 
+### Arrows made up of others
+
+One arrow can carry several things: on the A-0 diagram "Papers" is enough, while inside one
+activity needs the order and another the drawing. Say once, outside the activities, what the
+arrow consists of:
+
+```idef0
+purpose   "Show who needs which papers"
+viewpoint "Workshop manager"
+
+bundle "Papers" of "Order", "Drawing"
+
+activity "Make Furniture" {
+  input   "Papers"
+  control "Budget"
+  output  "Furniture"
+
+  activity "Plan Work"   { input "Order"; control "Budget"; output "Work Plan" }
+  activity "Build Piece" { input "Drawing"; control "Work Plan"; output "Piece" }
+  activity "Pack Piece"  { input "Piece"; control "Order"; output "Furniture" }
+}
+```
+
+On A0, "Papers" comes in and forks, and each branch is labelled with the part it carries. It works
+the other way around as well: when sub-activities output the parts and their parent, or another
+sub-activity, has "Papers", the parts join into it.
+
+- It holds for the whole model, on every diagram, and a part can be a bundle itself.
+- An arrow with the same label comes first. If a sibling outputs an "Order", that is the one the
+  others get.
+- An activity that takes "Papers" gets the whole.
+- The compiler warns you when a diagram leaves out a part, such as a "Drawing" that comes in with
+  the papers but that nobody takes.
+
+### Call arrows
+
+`call` says that another box details this activity, in this model or a different one. The activity
+then has no sub-activities. The call is drawn as a short arrow down from the box, labelled with
+the box it leads to.
+
+```idef0
+activity "Upholster Seat" {
+  input   "Frame"
+  control "Drawing"
+  output  "Seat"
+  call    "MFG/A21"
+}
+```
+
+Write a node number (`A21`, or `A2.1` for box 1 on diagram A2), after the name of the model and a
+slash if it is in another one. The name of this model is its `abbreviation`. The compiler checks
+calls inside the model: the box must exist, must not lead back to the caller, and should be
+decomposed.
+
+A call can list several boxes: `call "MFG/A21", "MFG/A22"`. The standard requires a model note
+that says when it calls which, and also one that relates the arrows when a box and the one it
+calls have different ones. The compiler warns you when such a note is missing.
+
+### Model notes
+
+A `note` in an activity is about its box. One in parentheses is about the arrow or call before it:
+
+```idef0
+activity "Saw Timber" {
+  input   "Timber" (note "Oak or ash")
+  control "Cut List"
+  output  "Parts", "Offcuts" (note "Sold as firewood")
+  call    "MFG/A21" (note "Timber is called Stock there")
+  note    "Every Monday"
+}
+```
+
+The notes of a diagram are numbered from 1. The number appears in a small box next to what the
+note is about, and the text below the diagram. The same text in several places of a diagram is one
+note.
+
 ### Settings
 
 Settings go at the top of the file, one per line:
@@ -180,12 +256,14 @@ Each page is an IDEF0 diagram on the standard form:
 - **Boxes** are placed on a diagonal "staircase", with their box numbers in the lower right
   corner.
 - **Arrows** are routed automatically with rounded bends. Forks and joins share their common
-  line. Feedback to a control goes "up and over"; feedback to an input or mechanism goes "down
+  line, and branches with only a part of a bundle have a label of their own. Feedback to a control goes "up and over"; feedback to an input or mechanism goes "down
   and under".
 - **ICOM codes** (I1, C2, O1, M1, …) mark each boundary arrow with its position on the parent
   box.
 - **Tunnels** are drawn with parentheses.
 - **Detail references** (`p. 3`) appear under a box that has its own decomposition.
+- **Call arrows** point down from a box that another one details.
+- **Model notes** have their number in the diagram and their text below it.
 
 Codes are kept in order along each edge (I1 above I2, C1 left of C2) wherever that costs no
 crossings.
@@ -203,9 +281,8 @@ diagram. The compiler warns about other numbers and accepts at most 9. Diagrams 
 the page at full size are scaled down.
 
 The rules are those of the standard,
-[FIPS 183](https://nvlpubs.nist.gov/nistpubs/Legacy/FIPS/fipspub183.pdf). These parts of it are
-not supported: arrows that split into parts with labels of their own, call arrows, model notes,
-context diagrams above A-0, and pages for text, glossary or illustrations.
+[FIPS 183](https://nvlpubs.nist.gov/nistpubs/Legacy/FIPS/fipspub183.pdf). Context diagrams above
+A-0 and pages for text, glossary or illustrations are not supported.
 
 ## Data models (IDEF1X)
 
@@ -412,7 +489,22 @@ const text = toSource(doc);   // the same model as .idef0 source
 ```
 
 `activity(name, arrows, children)` takes one label or an array per role. `tunnel(label)` marks
-a tunneled arrow, and `model(settings, top)` takes the settings listed above.
+a tunneled arrow, and `model(settings, top)` takes the settings listed above. Next to the arrows,
+an activity can have a `call` and a `note`; `withNote` attaches a note to an arrow or a call; and
+bundles are the third argument of `model`:
+
+```ts
+import { activity, bundle, model, withNote } from 'idef0-dsl';
+
+const saw = activity('Saw Timber', {
+  input: 'Timber',
+  control: 'Cut List',
+  output: ['Parts', withNote('Offcuts', 'Sold as firewood')],
+  call: 'MFG/A21',
+  note: 'Every Monday',
+});
+const doc = model({ title: 'Saw Mill' }, saw, [bundle('Papers', ['Order', 'Drawing'])]);
+```
 
 For IDEF1X:
 
@@ -483,8 +575,9 @@ The sources are in `src/`:
 | `meta.ts`        | the settings                                                    |
 | `notation.ts`    | telling the languages apart                                     |
 | `parser.ts`      | the IDEF0 parser                                                |
-| `model.ts`       | semantic checks: node numbers, connecting arrows by label, tunnels |
-| `layout.ts`      | layout: box placement, routing, port order, labels              |
+| `model.ts`       | semantic checks: node numbers, connecting arrows by label, tunnels, calls, notes |
+| `bundles.ts`     | arrows made up of others                                        |
+| `layout.ts`      | layout: box placement, routing, port order, labels, note marks  |
 | `strokes.ts`     | splitting shared fork and join lines                            |
 | `form.ts`        | the standard form, for both languages                           |
 | `pdf.ts`         | drawing IDEF0 diagrams                                          |

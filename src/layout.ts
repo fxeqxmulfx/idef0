@@ -6,10 +6,13 @@
  * Every arrow leg runs either on a port line (the line through an arrow's attachment
  * point on a box side) or on a track inside a channel. Routes are found by enumerating
  * leg sequences, then port and track orders are improved by local search on the real
- * number of crossings, and finally labels are placed greedily.
+ * number of crossings, and finally labels and note marks are placed greedily.
+ *
+ * Where a bundle forks into its parts, or joins from them, each branch gets a label of its own;
+ * the channels next to such ends keep room for it.
  */
 import type { Role } from './ast.ts';
-import type { Activity, ArrowSpec, BoxEnd, DiagramSpec, End, FrameEnd, FrameSide, Icom, Model } from './model.ts';
+import { arrowFamilies, type Activity, type ArrowSpec, type BoxEnd, type DiagramSpec, type End, type FrameEnd, type FrameSide, type Icom, type Model, type NoteSpec } from './model.ts';
 import { widestLine, wrapBalanced, wrapGreedy, type Measure } from './text.ts';
 
 export interface Pt {
@@ -54,6 +57,8 @@ export interface LayoutStyle {
   bendCost: number;
   /** Gap between an arrow and its label. */
   labelGap: number;
+  /** Length of a call arrow. */
+  callLength: number;
 }
 
 export const DEFAULT_STYLE: LayoutStyle = {
@@ -76,6 +81,7 @@ export const DEFAULT_STYLE: LayoutStyle = {
   minEdgeH: 44,
   bendCost: 40,
   labelGap: 2.5,
+  callLength: 26,
 };
 
 export interface TextBlock {
@@ -107,15 +113,38 @@ export interface Tunnel {
   axis: Axis;
 }
 
+/** A label placed on an arrow. */
+export interface ArrowLabel {
+  text: TextBlock;
+  /** Connector drawn when the label could not sit right next to its arrow. */
+  squiggle?: [Pt, Pt];
+}
+
+/** A call arrow, down from the bottom of its box, labelled with the box it calls. */
+export interface CallLayout {
+  box: number;
+  path: Pt[];
+  head: ArrowHead;
+  label?: ArrowLabel;
+}
+
+/** The boxed number of a model note, tied to what the note is about. */
+export interface NoteMark {
+  note: NoteSpec;
+  rect: Rect;
+  squiggle: [Pt, Pt];
+}
+
 export interface ArrowLayout {
   id: number;
+  /** The first of the arrows that are drawn as one with this one, because they share a source. */
+  family: number;
   label: string;
   /** One polyline per source/target pair; forks and joins share their common legs. */
   paths: Pt[][];
   heads: ArrowHead[];
-  text?: TextBlock;
-  /** Connector drawn when the label could not sit right next to its arrow. */
-  squiggle?: [Pt, Pt];
+  /** Usually one. Where a bundle forks or joins, the branches with a part of it have their own. */
+  labels: ArrowLabel[];
   /** ICOM codes (I1, C2, ...) at boundary ends. */
   codes: TextBlock[];
   tunnels: Tunnel[];
@@ -129,6 +158,8 @@ export interface DiagramLayout {
   scale: number;
   boxes: BoxLayout[];
   arrows: ArrowLayout[];
+  calls: CallLayout[];
+  noteMarks: NoteMark[];
   /** ICOM code of every arrow attached to every box, by its position on the box side. */
   icomCodes: Map<Icom, string>;
   /**
@@ -269,7 +300,6 @@ interface Port {
   id: number;
   box: number;
   side: Side;
-  arrow: number;
   end: BoxEnd;
 }
 
@@ -304,6 +334,8 @@ const OUTWARD: Record<Side, [number, number]> = { left: [-1, 0], right: [1, 0], 
 
 /** Routing cost of one pair of boundary arrows out of ICOM code order on a frame side (I2 above I1). */
 const INVERSION_COST = 80;
+/** Length of an arrow's end that a label must leave to the arrowhead. */
+const HEAD_ROOM = 8;
 /** Width beyond which boundary labels wrap anyway, so margins need not grow past it. */
 const MAX_EDGE_LABEL = 120;
 
@@ -371,6 +403,129 @@ function simplify(pts: Pt[]): Pt[] {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Stretches: what the drawn line of a branching bundle carries where
+
+/** Cuts the paths of one arrow into the stretches that the same paths share. */
+function stretchesOf(paths: readonly Pt[][], arrow: number): Stretch[] {
+  const lines = new Map<string, { axis: Axis; c: number; parts: { lo: number; hi: number; pair: number }[] }>();
+  paths.forEach((path, pair) => {
+    for (let k = 0; k + 1 < path.length; k++) {
+      const [a, b] = [path[k]!, path[k + 1]!];
+      const axis: Axis = Math.abs(a.y - b.y) < 1e-6 ? 'h' : 'v';
+      const c = axis === 'h' ? a.y : a.x;
+      const [u, v] = axis === 'h' ? [a.x, b.x] : [a.y, b.y];
+      const key = `${axis}${c.toFixed(3)}`;
+      const line = lines.get(key) ?? { axis, c, parts: [] };
+      lines.set(key, line);
+      line.parts.push({ lo: Math.min(u, v), hi: Math.max(u, v), pair });
+    }
+  });
+  const out: Stretch[] = [];
+  for (const { axis, c, parts } of lines.values()) {
+    const cuts = [...new Set(parts.flatMap((p) => [p.lo, p.hi]))].sort((x, y) => x - y);
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const [lo, hi] = [cuts[i]!, cuts[i + 1]!];
+      if (hi - lo < 0.01) continue;
+      const pairs = new Set(parts.filter((p) => p.lo <= lo + 0.005 && p.hi >= hi - 0.005).map((p) => p.pair));
+      if (pairs.size > 0) out.push({ arrow, axis, c, lo, hi, pairs, content: undefined });
+    }
+  }
+  return out;
+}
+
+/**
+ * What the line carries where these routes share it. A single route carries the smaller of what its
+ * ends have. Before a fork the line carries what the source has, after a join what the target has.
+ */
+function contentOf(routes: readonly Pair[]): string | undefined {
+  const sources = new Set(routes.map((r) => r.src.label));
+  const targets = new Set(routes.map((r) => r.dst.label));
+  const { src, dst } = routes[0]!;
+  if (sources.size === 1 && targets.size === 1) return src.rank <= dst.rank ? src.label : dst.label;
+  if (sources.size === 1) return src.label;
+  return targets.size === 1 ? dst.label : undefined;
+}
+
+/** Gives the half of a line without branches that is nearer to one of its ends the content of that end. */
+function claimHalf(stretches: Stretch[], route: number, routes: ReadonlySet<number>, atStart: boolean, content: string, path: readonly Pt[]): void {
+  // The stretches only this end uses, in order from it.
+  const ordered: { x: Stretch; forward: boolean }[] = [];
+  const way = atStart ? path : [...path].reverse();
+  for (let k = 0; k + 1 < way.length; k++) {
+    const [a, b] = [way[k]!, way[k + 1]!];
+    const axis: Axis = Math.abs(a.y - b.y) < 1e-6 ? 'h' : 'v';
+    const [c, u, v] = axis === 'h' ? [a.y, a.x, b.x] : [a.x, a.y, b.y];
+    const on = stretches.filter((x) => x.axis === axis && Math.abs(x.c - c) < 0.01 && x.lo >= Math.min(u, v) - 0.01 && x.hi <= Math.max(u, v) + 0.01 && x.pairs.has(route));
+    on.sort((x, y) => (v > u ? x.lo - y.lo : y.lo - x.lo));
+    ordered.push(...on.map((x) => ({ x, forward: v > u })));
+  }
+  const end = ordered.findIndex(({ x }) => [...x.pairs].some((i) => !routes.has(i)));
+  const own = end < 0 ? ordered : ordered.slice(0, end);
+  let left = own.reduce((sum, { x }) => sum + x.hi - x.lo, 0) / 2;
+  for (const { x, forward } of own) {
+    if (left <= 0.01) return;
+    const size = x.hi - x.lo;
+    if (size > left + 0.01) {
+      const cut = forward ? x.lo + left : x.hi - left;
+      stretches.push({ ...x, pairs: new Set(x.pairs), ...(forward ? { lo: cut } : { hi: cut }) });
+      if (forward) x.hi = cut;
+      else x.lo = cut;
+    }
+    x.content = content;
+    left -= size;
+  }
+}
+
+/**
+ * Joins stretches with the same content that touch and share a route. A label on a stretch speaks
+ * for the routes that run through it, so a group gets labels until all of its routes have one:
+ * the first where most of them are together, on a line with room for it. Returns the lines to
+ * choose from for each label.
+ */
+function groupStretches(stretches: readonly Stretch[], hasRoom: (content: string, line: Seg) => boolean): { content: string | undefined; parts: Stretch[] }[] {
+  const ends = (x: Stretch): Pt[] => (x.axis === 'h' ? [{ x: x.lo, y: x.c }, { x: x.hi, y: x.c }] : [{ x: x.c, y: x.lo }, { x: x.c, y: x.hi }]);
+  const touch = (a: Stretch, b: Stretch) => ends(a).some((p) => ends(b).some((q) => Math.abs(p.x - q.x) < 0.02 && Math.abs(p.y - q.y) < 0.02));
+  const groups: { content: string | undefined; parts: Stretch[] }[] = [];
+  const left = new Set(stretches);
+  for (const first of stretches) {
+    if (!left.delete(first)) continue;
+    const parts = [first];
+    for (let i = 0; i < parts.length; i++) {
+      for (const x of left) {
+        if (x.content !== first.content || !touch(parts[i]!, x) || ![...x.pairs].some((p) => parts[i]!.pairs.has(p))) continue;
+        left.delete(x);
+        parts.push(x);
+      }
+    }
+    const unlabelled = new Set(parts.flatMap((x) => [...x.pairs]));
+    while (unlabelled.size > 0) {
+      const choices = parts.flatMap((x) => {
+        const routes = [...x.pairs].filter((i) => unlabelled.has(i));
+        if (routes.length === 0) return [];
+        const lines = inLines(parts.filter((y) => routes.every((i) => y.pairs.has(i))));
+        const length = Math.max(...lines.map((l) => l.hi - l.lo));
+        return [{ routes, lines, length, room: first.content !== undefined && lines.some((l) => hasRoom(first.content!, l)) }];
+      });
+      const best = choices.reduce((a, b) => (Number(b.room) - Number(a.room) || b.routes.length - a.routes.length || b.length - a.length) > 0 ? b : a);
+      groups.push({ content: first.content, parts: best.lines });
+      for (const i of best.routes) unlabelled.delete(i);
+    }
+  }
+  return groups;
+}
+
+/** Straight on past a fork, two stretches make one line to write along. */
+function inLines(stretches: readonly Stretch[]): Stretch[] {
+  const lines: Stretch[] = [];
+  for (const x of [...stretches].sort((a, b) => a.lo - b.lo)) {
+    const before = lines.find((l) => l.axis === x.axis && Math.abs(l.c - x.c) < 0.01 && Math.abs(l.hi - x.lo) < 0.02);
+    if (before) before.hi = x.hi;
+    else lines.push({ ...x });
+  }
+  return lines;
+}
+
+// ---------------------------------------------------------------------------------------------
 
 interface LabelVariant {
   lines: string[];
@@ -384,6 +539,25 @@ interface LabelCandidate {
   score: number;
   squiggle?: [Pt, Pt];
 }
+
+/** A label to place: next to one of `segs`, preferably close to `anchor`. */
+interface LabelJob {
+  label: string;
+  segs: Seg[];
+  anchor: Pt;
+  /** Segments of the same arrow that carry something else; the label must not seem to be theirs. */
+  others: Seg[];
+  put: (label: ArrowLabel) => void;
+}
+
+/** A stretch of the drawn line of an arrow, with the routes that share it and what it carries. */
+interface Stretch extends Seg {
+  pairs: Set<number>;
+  content: string | undefined;
+}
+
+/** Width beyond which the label of a branch wraps when a channel keeps room for it. */
+const MAX_BRANCH_LABEL = 84;
 
 class Layouter {
   private readonly spec: DiagramSpec;
@@ -399,6 +573,12 @@ class Layouter {
   /** `${axis}${channel}` → arrow ids, in order across the channel. */
   private tracks = new Map<string, number[]>();
   private readonly pairs: Pair[] = [];
+  /** By arrow id: the first arrow it is drawn as one with. */
+  private readonly family: number[];
+  /** Families in which some ends carry only a part of what others do. */
+  private readonly mixed = new Set<number>();
+  /** Room that channels keep free of tracks, at their low and high end. Keys as in `tracks`. */
+  private readonly reserves = new Map<string, { lo: number; hi: number }>();
 
   private W = 0;
   private H = 0;
@@ -415,6 +595,10 @@ class Layouter {
     this.style = { ...DEFAULT_STYLE, ...opts.style };
     this.measure = opts.measure;
     this.n = spec.boxes.length;
+    this.family = arrowFamilies(spec.arrows);
+    for (const a of spec.arrows) {
+      if ([...a.sources, ...a.targets].some((e) => e.label !== a.label)) this.mixed.add(this.family[a.id]!);
+    }
   }
 
   run(): DiagramLayout {
@@ -446,17 +630,22 @@ class Layouter {
     this.tracks = new Map([...usage].map(([key, set]) => [key, [...set].sort((a, b) => a - b)]));
     const count = (key: string) => this.tracks.get(key)?.length ?? 0;
     const gap = this.style.trackGap;
+    this.reserveRoom();
+    const room = (key: string) => {
+      const r = this.reserves.get(key);
+      return r ? r.lo + r.hi : 0;
+    };
     // Left and right margins hold the input and output labels on one line where possible.
     const edgeV = (side: Side) => Math.max(this.style.minEdgeV * 0.6, this.edgeLabelWidth(side) + 14);
     const vcMin = Array.from({ length: n + 1 }, (_, k) =>
       k === 0 || k === n
-        ? Math.max(this.style.minEdgeV, count(`v${k}`) * gap + edgeV(k === 0 ? 'left' : 'right'))
-        : Math.max(this.style.minInnerChannel, (count(`v${k}`) + 1) * gap),
+        ? Math.max(this.style.minEdgeV, count(`v${k}`) * gap + edgeV(k === 0 ? 'left' : 'right') + room(`v${k}`))
+        : Math.max(this.style.minInnerChannel, (count(`v${k}`) + 1) * gap + room(`v${k}`)),
     );
     const hcMin = Array.from({ length: n + 1 }, (_, k) =>
       k === 0 || k === n
-        ? Math.max(this.style.minEdgeH, count(`h${k}`) * gap + this.style.minEdgeH * 0.6)
-        : Math.max(this.style.minInnerChannel, (count(`h${k}`) + 1) * gap),
+        ? Math.max(this.style.minEdgeH, count(`h${k}`) * gap + this.style.minEdgeH * 0.6 + room(`h${k}`))
+        : Math.max(this.style.minInnerChannel, (count(`h${k}`) + 1) * gap + room(`h${k}`)),
     );
     this.fit(vcMin, hcMin);
 
@@ -472,8 +661,9 @@ class Layouter {
   private collectPorts(): void {
     for (const arrow of this.spec.arrows) {
       for (const end of [...arrow.sources, ...arrow.targets]) {
-        if (end.kind !== 'box') continue;
-        const port: Port = { id: this.ports.length, box: end.box, side: ROLE_SIDE[end.role], arrow: arrow.id, end };
+        // Arrows that share a source leave the box as one.
+        if (end.kind !== 'box' || this.portOfEnd.has(end)) continue;
+        const port: Port = { id: this.ports.length, box: end.box, side: ROLE_SIDE[end.role], end };
         this.ports.push(port);
         this.portOfEnd.set(end, port.id);
       }
@@ -488,8 +678,37 @@ class Layouter {
     }
   }
 
+  /** Arrows on a side of a box. A call arrow takes the last place at the bottom. */
   private sideCount(box: number, side: Side): number {
-    return this.sides.get(`${box}:${side}`)?.length ?? 0;
+    return (this.sides.get(`${box}:${side}`)?.length ?? 0) + (side === 'bottom' && this.spec.boxes[box]!.call ? 1 : 0);
+  }
+
+  /** Keeps the tracks away from call arrows, and from boxes where the branch of a bundle needs a label. */
+  private reserveRoom(): void {
+    const keep = (key: string, at: 'lo' | 'hi', size: number) => {
+      const r = this.reserves.get(key) ?? { lo: 0, hi: 0 };
+      r[at] = Math.max(r[at], size);
+      this.reserves.set(key, r);
+    };
+    this.spec.boxes.forEach((a, b) => {
+      if (a.call) keep(`h${b + 1}`, 'lo', this.style.callLength + 4);
+    });
+    for (const a of this.spec.arrows) {
+      if (!this.mixed.has(this.family[a.id]!)) continue;
+      for (const end of [...a.sources, ...a.targets]) {
+        // A branch that carries the whole on to a box needs no label.
+        if (end.kind !== 'box' || (a.targets.includes(end) && a.sources.some((s) => s.label === end.label))) continue;
+        const [variant] = this.labelVariants(end.label);
+        const head = a.targets.includes(end) ? HEAD_ROOM : 0;
+        const w = Math.min(variant!.w, MAX_BRANCH_LABEL) + head + 10;
+        const h = variant!.h * (variant!.w > MAX_BRANCH_LABEL ? 2 : 1) + head + 8;
+        const side = ROLE_SIDE[end.role];
+        if (side === 'left') keep(`v${end.box}`, 'hi', w);
+        else if (side === 'right') keep(`v${end.box + 1}`, 'lo', w);
+        else if (side === 'top') keep(`h${end.box}`, 'hi', h);
+        else keep(`h${end.box + 1}`, 'lo', h);
+      }
+    }
   }
 
   private sizeBoxes(): void {
@@ -533,10 +752,9 @@ class Layouter {
     for (const list of this.sides.values()) {
       list.forEach((pid, idx) => {
         const p = this.ports[pid]!;
+        const count = this.sideCount(p.box, p.side);
         this.portPos[pid] =
-          sideAxis(p.side) === 'h'
-            ? g.T[p.box]! + ((idx + 1) * g.H) / (list.length + 1)
-            : g.L[p.box]! + ((idx + 1) * g.W) / (list.length + 1);
+          sideAxis(p.side) === 'h' ? g.T[p.box]! + ((idx + 1) * g.H) / (count + 1) : g.L[p.box]! + ((idx + 1) * g.W) / (count + 1);
       });
     }
     this.trackPos.clear();
@@ -550,8 +768,9 @@ class Layouter {
   /** Track position inside a channel. Margin channels keep their tracks close to the boxes. */
   private trackCoord(axis: Axis, ch: number, idx: number, count: number): number {
     const g = this.g;
-    const lo = axis === 'v' ? g.vcLo[ch]! : g.hcLo[ch]!;
-    const hi = axis === 'v' ? g.vcHi[ch]! : g.hcHi[ch]!;
+    const reserve = this.reserves.get(`${axis}${ch}`);
+    const lo = (axis === 'v' ? g.vcLo[ch]! : g.hcLo[ch]!) + (reserve?.lo ?? 0);
+    const hi = (axis === 'v' ? g.vcHi[ch]! : g.hcHi[ch]!) - (reserve?.hi ?? 0);
     const width = hi - lo;
     const step = Math.min(this.style.trackGap, width / (count + 1));
     if (ch === 0) return hi - (count - idx) * step;
@@ -611,7 +830,9 @@ class Layouter {
     }
     const frameSource = arrow.sources.find((e) => e.kind === 'frame');
     const frameTarget = arrow.targets.find((e) => e.kind === 'frame');
-    const trunkFirst = frameSource ? this.chooseTrunk(arrow.id, pairs.filter(([s]) => s === frameSource), 'first') : undefined;
+    // An arrow that shares its boundary source with this one has already chosen where it enters.
+    const entered = this.pairs.find((p) => p.src === frameSource)?.lines[0];
+    const trunkFirst = frameSource ? (entered ?? this.chooseTrunk(arrow.id, pairs.filter(([s]) => s === frameSource), 'first')) : undefined;
     const trunkLast = frameTarget ? this.chooseTrunk(arrow.id, pairs.filter(([, t]) => t === frameTarget), 'last') : undefined;
 
     for (const [src, dst] of pairs) {
@@ -745,8 +966,9 @@ class Layouter {
   private edgeLabelWidth(side: Side): number {
     let w = 0;
     for (const a of this.spec.arrows) {
-      if (![...a.sources, ...a.targets].some((e) => e.kind === 'frame' && e.side === side)) continue;
-      w = Math.max(w, Math.min(this.labelVariants(a.label)[0]!.w, MAX_EDGE_LABEL));
+      for (const e of [...a.sources, ...a.targets]) {
+        if (e.kind === 'frame' && e.side === side) w = Math.max(w, Math.min(this.labelVariants(e.label)[0]!.w, MAX_EDGE_LABEL));
+      }
     }
     return w;
   }
@@ -1031,11 +1253,11 @@ class Layouter {
       return box;
     });
 
+    const seenTargets = new Set<End>();
+    const seenSources = new Set<End>();
     const arrows: ArrowLayout[] = this.spec.arrows.map((spec) => {
       const pairs = this.pairs.filter((p) => p.arrow === spec.id);
-      const layout: ArrowLayout = { id: spec.id, label: spec.label, paths: [], heads: [], codes: [], tunnels: [] };
-      const seenTargets = new Set<End>();
-      const seenSources = new Set<End>();
+      const layout: ArrowLayout = { id: spec.id, family: this.family[spec.id]!, label: spec.label, paths: [], heads: [], labels: [], codes: [], tunnels: [] };
       for (const pair of pairs) {
         const pts = simplify(this.points(pair.lines, pair.start, pair.end));
         layout.paths.push(pts);
@@ -1061,7 +1283,19 @@ class Layouter {
       return layout;
     });
 
-    this.placeLabels(arrows, obstacles);
+    const calls: CallLayout[] = this.spec.boxes.flatMap((activity, box) => {
+      if (!activity.call) return [];
+      const count = this.sideCount(box, 'bottom');
+      const from = { x: g.L[box]! + (count * g.W) / (count + 1), y: g.B[box]! };
+      const to = { x: from.x, y: from.y + s.callLength };
+      obstacles.push({ x: to.x - 6, y: to.y - 6, w: 12, h: 12 });
+      return [{ box, path: [from, to], head: { at: to, dx: 0, dy: 1 } }];
+    });
+
+    const segs = this.mergedSegments();
+    segs.push(...calls.map((c): Seg => ({ arrow: -1 - c.box, axis: 'v', c: c.path[0]!.x, lo: c.path[0]!.y, hi: c.path[1]!.y })));
+    const labels = this.placeLabels(this.labelJobs(arrows, calls, segs), segs, obstacles);
+    const noteMarks = this.placeNotes(boxes, calls, segs, [...obstacles, ...labels]);
 
     const icomCodes = new Map<Icom, string>();
     for (const list of this.sides.values()) {
@@ -1077,7 +1311,7 @@ class Layouter {
       ends.filter((e) => e.side === side).forEach((e, i) => boundaryOrder.set(e.icom, i));
     }
 
-    return { spec: this.spec, width: g.width, height: g.height, scale: this.scale, boxes, arrows, icomCodes, boundaryOrder, crossings };
+    return { spec: this.spec, width: g.width, height: g.height, scale: this.scale, boxes, arrows, calls, noteMarks, icomCodes, boundaryOrder, crossings };
   }
 
   /**
@@ -1149,33 +1383,105 @@ class Layouter {
     return layout.paths[0]![0]!;
   }
 
-  private placeLabels(arrows: ArrowLayout[], obstacles: Rect[]): void {
-    const s = this.style;
-    const g = this.g;
-    const segs = this.mergedSegments();
-    const placed: Rect[] = [];
-    const bounds: Rect = { x: 1, y: 1, w: g.width - 2, h: g.height - 2 };
-    const within = (r: Rect) => r.x >= bounds.x && r.y >= bounds.y && r.x + r.w <= bounds.x + bounds.w && r.y + r.h <= bounds.y + bounds.h;
+  /** The labels to place, in order: call arrows, which have the least room, then boundary arrows, then the rest. */
+  private labelJobs(arrows: ArrowLayout[], calls: CallLayout[], segs: readonly Seg[]): LabelJob[] {
+    const jobs: LabelJob[] = calls.map((c) => ({
+      label: this.spec.boxes[c.box]!.call!.references.join(', '),
+      segs: segs.filter((x) => x.arrow === -1 - c.box),
+      anchor: c.path[1]!,
+      others: [],
+      put: (label) => (c.label = label),
+    }));
     const isBoundary = (a: ArrowSpec) => [...a.sources, ...a.targets].some((e) => e.kind === 'frame');
     const order = [...this.spec.arrows].sort((a, b) => Number(isBoundary(b)) - Number(isBoundary(a)) || a.id - b.id);
-
+    const done = new Set<number>();
     for (const spec of order) {
       const layout = arrows[spec.id]!;
-      const anchor = this.labelAnchor(spec, layout);
-      const own = segs.filter((x) => x.arrow === spec.id);
+      if (!this.mixed.has(layout.family)) {
+        jobs.push({
+          label: spec.label,
+          segs: segs.filter((x) => x.arrow === spec.id),
+          anchor: this.labelAnchor(spec, layout),
+          others: [],
+          put: (label) => layout.labels.push(label),
+        });
+      } else if (!done.has(layout.family)) {
+        done.add(layout.family);
+        jobs.push(...this.branchJobs(layout.family, arrows));
+      }
+    }
+    return jobs;
+  }
+
+  /** The labels of a family of arrows that carry a bundle and its parts: one for each stretch with the same content. */
+  private branchJobs(family: number, arrows: ArrowLayout[]): LabelJob[] {
+    const routes = this.pairs.filter((p) => this.family[p.arrow] === family);
+    const paths = routes.map((p) => simplify(this.points(p.lines, p.start, p.end)));
+    const stretches = stretchesOf(paths, family);
+    for (const x of stretches) x.content = contentOf([...x.pairs].map((i) => routes[i]!));
+
+    // An arrow that does not branch has two contents on one line, the whole and the part taken from
+    // it or added to it. Each gets the half at its end.
+    for (const end of new Set(routes.flatMap((r) => [r.src, r.dst]))) {
+      const mine = new Set(routes.flatMap((r, i) => (r.src === end || r.dst === end ? [i] : [])));
+      const own = stretches.filter((x) => [...x.pairs].some((i) => mine.has(i)));
+      if (own.some((x) => x.content === end.label)) continue;
+      const [first] = mine;
+      claimHalf(stretches, first!, mine, routes[first!]!.src === end, end.label, paths[first!]!);
+    }
+
+    const hasRoom = (content: string, line: Seg) => {
+      const [variant] = this.labelVariants(content);
+      return line.hi - line.lo >= (line.axis === 'h' ? Math.min(variant!.w, MAX_BRANCH_LABEL) + 6 : variant!.h + HEAD_ROOM + 6);
+    };
+    return groupStretches(stretches, hasRoom).flatMap(({ content, parts }) => {
+      if (content === undefined) return [];
+      const near = (p: Pt) => parts.some((x) => (x.axis === 'h' ? Math.abs(x.c - p.y) < 0.01 && p.x >= x.lo - 0.01 && p.x <= x.hi + 0.01 : Math.abs(x.c - p.x) < 0.01 && p.y >= x.lo - 0.01 && p.y <= x.hi + 0.01));
+      // Close to an end that has this label, on the frame if possible.
+      const ends = routes.flatMap((r, i) => [
+        { end: r.src, at: paths[i]![0]! },
+        { end: r.dst, at: paths[i]![paths[i]!.length - 1]! },
+      ]);
+      const here = ends.filter((e) => e.end.label === content && near(e.at));
+      const anchor = here.find((e) => e.end.kind === 'frame') ?? here[0];
+      const longest = parts.reduce((a, b) => (b.hi - b.lo > a.hi - a.lo ? b : a));
+      const middle = (longest.lo + longest.hi) / 2;
+      const [route] = parts[0]!.pairs;
+      return [
+        {
+          label: content,
+          segs: parts,
+          anchor: anchor?.at ?? (longest.axis === 'h' ? { x: middle, y: longest.c } : { x: longest.c, y: middle }),
+          others: stretches.filter((x) => x.content !== content),
+          put: (label: ArrowLabel) => arrows[routes[route!]!.arrow]!.labels.push(label),
+        },
+      ];
+    });
+  }
+
+  /** Finds the best free place for each label in turn. Returns the places taken. */
+  private placeLabels(jobs: readonly LabelJob[], segs: readonly Seg[], obstacles: readonly Rect[]): Rect[] {
+    const s = this.style;
+    const placed: Rect[] = [];
+    const within = this.withinFrame();
+    for (const job of jobs) {
+      const { anchor } = job;
+      const family = (x: Seg) => (x.arrow < 0 ? x.arrow : this.family[x.arrow]);
+      const own = job.segs.length > 0 ? family(job.segs[0]!) : undefined;
       let best: LabelCandidate | undefined;
       let fallback: LabelCandidate | undefined;
 
-      this.labelVariants(spec.label).forEach((variant, vi) => {
-        for (const seg of own) {
+      this.labelVariants(job.label).forEach((variant, vi) => {
+        for (const seg of job.segs) {
+          const itself = (x: Seg) => x === seg || (family(x) === own && x.axis === seg.axis && Math.abs(x.c - seg.c) < 0.01 && x.lo < seg.hi && x.hi > seg.lo);
           for (const cand of this.labelCandidates(seg, variant)) {
             if (!within(cand.rect)) continue;
             const blocked =
               obstacles.some((o) => rectsOverlap(o, cand.rect)) || placed.some((o) => rectsOverlap(o, cand.rect, 1.5));
-            const crossings = segs.filter((x) => x !== seg && segHitsRect(x, cand.rect)).length;
+            const crossings = segs.filter((x) => !itself(x) && segHitsRect(x, cand.rect)).length;
             // A label hugging another arrow's line reads as that arrow's label.
             const halo = inflate(cand.rect, 4);
-            const near = segs.filter((x) => x.arrow !== spec.id && !segHitsRect(x, cand.rect) && segHitsRect(x, halo)).length;
+            const near = [...segs.filter((x) => family(x) !== own), ...job.others].filter((x) => !segHitsRect(x, cand.rect) && segHitsRect(x, halo)).length;
             const attach = cand.attach;
             const score =
               cand.penalty + vi * 5 + crossings * 60 + near * 25 + Math.hypot(attach.x - anchor.x, attach.y - anchor.y) * 0.12;
@@ -1193,9 +1499,90 @@ class Layouter {
       const chosen = best ?? fallback;
       if (!chosen) continue;
       placed.push(chosen.rect);
-      layout.text = { lines: chosen.lines, size: s.labelFont, rect: chosen.rect, align: 'left' };
-      if (chosen.squiggle) layout.squiggle = chosen.squiggle;
+      const label: ArrowLabel = { text: { lines: chosen.lines, size: s.labelFont, rect: chosen.rect, align: 'left' } };
+      if (chosen.squiggle) label.squiggle = chosen.squiggle;
+      job.put(label);
     }
+    return placed;
+  }
+
+  /** Whether something fits inside the frame. */
+  private withinFrame(): (r: Rect) => boolean {
+    const { width, height } = this.g;
+    return (r) => r.x >= 1 && r.y >= 1 && r.x + r.w <= width - 1 && r.y + r.h <= height - 1;
+  }
+
+  // -- notes ----------------------------------------------------------------------------------
+
+  /** Puts the number of each model note next to everything the note is about. */
+  private placeNotes(boxes: readonly BoxLayout[], calls: readonly CallLayout[], segs: readonly Seg[], obstacles: readonly Rect[]): NoteMark[] {
+    const marks: NoteMark[] = [];
+    const within = this.withinFrame();
+    const h = this.style.codeFont + 3;
+    for (const note of this.spec.notes) {
+      const w = Math.max(h, this.measure(String(note.number), this.style.codeFont) + 5);
+      for (const place of note.places) {
+        let best: (NoteMark & { score: number }) | undefined;
+        for (const { at, nx, ny, far } of this.notePoints(place, boxes, calls)) {
+          for (const d of [7, 12, 18, 26]) {
+            for (const shift of [-7, 0, 7]) {
+              const cx = at.x + nx * (d + w / 2) + ny * shift;
+              const cy = at.y + ny * (d + h / 2) + nx * shift;
+              const rect = { x: cx - w / 2, y: cy - h / 2, w, h };
+              if (!within(rect)) continue;
+              const tie = { x: Math.min(at.x, cx), y: Math.min(at.y, cy), w: Math.abs(cx - at.x), h: Math.abs(cy - at.y) };
+              const blocked = [...obstacles, ...marks.map((m) => m.rect)].filter((o) => rectsOverlap(o, rect, 1.5)).length;
+              const hits = segs.filter((x) => segHitsRect(x, inflate(rect, 1.5))).length;
+              const crossed = segs.filter((x) => segHitsRect(x, inflate(tie, -1))).length;
+              const score = blocked * 1000 + hits * 200 + crossed * 40 + d + (shift === 0 ? 3 : 0) + far * 0.3;
+              if (best && score >= best.score) continue;
+              // The squiggle ends at the side of the box that faces the arrow.
+              const end = { x: cx - (nx * w) / 2, y: cy - (ny * h) / 2 };
+              best = { note, rect, squiggle: [at, end], score };
+            }
+          }
+        }
+        if (best) marks.push({ note, rect: best.rect, squiggle: best.squiggle });
+      }
+    }
+    return marks;
+  }
+
+  /** Points where the squiggle of a note can end, the way out from there, and how far off the best place they are. */
+  private notePoints(place: NoteSpec['places'][number], boxes: readonly BoxLayout[], calls: readonly CallLayout[]): { at: Pt; nx: number; ny: number; far: number }[] {
+    const out: { at: Pt; nx: number; ny: number; far: number }[] = [];
+    if (place.on === 'box') {
+      const r = boxes[place.box]!.rect;
+      for (let x = r.x + 6; x <= r.x + r.w - 6; x += 6) {
+        out.push({ at: { x, y: r.y }, nx: 0, ny: -1, far: r.x + r.w - x }, { at: { x, y: r.y + r.h }, nx: 0, ny: 1, far: 40 + r.x + r.w - x });
+      }
+      for (let y = r.y + 6; y <= r.y + r.h - 6; y += 6) {
+        out.push({ at: { x: r.x + r.w, y }, nx: 1, ny: 0, far: 20 + y - r.y }, { at: { x: r.x, y }, nx: -1, ny: 0, far: 40 + y - r.y });
+      }
+      return out;
+    }
+    // Along the arrow, away from the box.
+    const { box, on } = place;
+    let path = on === 'call' ? calls.find((c) => c.box === box)?.path : undefined;
+    for (const pair of on === 'call' ? [] : this.pairs) {
+      const fromHere = pair.src.kind === 'box' && pair.src.icom === on;
+      if (!fromHere && !(pair.dst.kind === 'box' && pair.dst.icom === on)) continue;
+      path = simplify(this.points(pair.lines, pair.start, pair.end));
+      if (!fromHere) path.reverse();
+      break;
+    }
+    let far = 0;
+    for (let k = 0; path && k + 1 < path.length && far < 240; k++) {
+      const [a, b] = [path[k]!, path[k + 1]!];
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      const [dx, dy] = [(b.x - a.x) / len, (b.y - a.y) / len];
+      for (let t = k === 0 ? Math.min(10, len / 2) : 0; t <= len; t += 5) {
+        const at = { x: a.x + dx * t, y: a.y + dy * t };
+        for (const sign of [1, -1]) out.push({ at, nx: Math.abs(dy) * sign, ny: -Math.abs(dx) * sign, far: far + t });
+      }
+      far += len;
+    }
+    return out;
   }
 
   /** Label positions alongside a segment: right next to it, or a little away with a squiggle. */

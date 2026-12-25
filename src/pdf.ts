@@ -1,6 +1,6 @@
-import { Sheet } from './form.ts';
+import { Sheet, type FootNote } from './form.ts';
 import { dataModelText, type DataModel } from './idef1x/model.ts';
-import { layoutModel, type ArrowHead, type DiagramLayout, type LayoutStyle, DEFAULT_STYLE, type Pt, type Rect } from './layout.ts';
+import { layoutModel, type ArrowHead, type ArrowLabel, type DiagramLayout, type LayoutStyle, type NoteMark, DEFAULT_STYLE, type Pt, type Rect } from './layout.ts';
 import { metaText, type PageSize } from './meta.ts';
 import type { Activity, DiagramSpec, Model } from './model.ts';
 import { strokePieces } from './strokes.ts';
@@ -26,7 +26,8 @@ export interface RenderResult {
 function modelText(model: Model): string {
   const parts = metaText(model.meta);
   const visit = (a: Activity) => {
-    parts.push(a.name, ...a.icoms.map((i) => i.label));
+    parts.push(a.name, ...a.notes, ...a.icoms.flatMap((i) => [i.label, ...i.notes]));
+    if (a.call) parts.push(...a.call.references, ...a.call.notes);
     a.children.forEach(visit);
   };
   visit(model.top);
@@ -84,8 +85,13 @@ class Renderer {
     this.doc = sheet.doc;
   }
 
+  /** What is written below the diagram: the purpose and viewpoint on A-0, and the model notes. */
+  private footNotes(spec: DiagramSpec): FootNote[] {
+    return [...(spec.kind === 'context' ? this.sheet.statements() : []), ...spec.notes];
+  }
+
   layoutArea(spec: DiagramSpec): Rect {
-    return spec.kind === 'context' ? this.sheet.areaAboveNotes() : this.sheet.area;
+    return this.sheet.areaAbove(this.footNotes(spec));
   }
 
   page(layout: DiagramLayout, number: number, total: number): void {
@@ -96,7 +102,7 @@ class Renderer {
       spec.node,
       `${spec.node}  ${spec.activity.name.replace(/\n/g, ' ')}`,
     );
-    if (spec.kind === 'context') this.sheet.drawNotes();
+    this.sheet.drawNotes(this.footNotes(spec));
 
     const area = this.layoutArea(spec);
     doc.save();
@@ -142,15 +148,25 @@ class Renderer {
     const doc = this.doc;
     doc.lineJoin('miter').lineCap('butt').strokeColor('black').fillColor('black');
 
-    for (const arrow of layout.arrows) {
+    for (const first of layout.arrows) {
+      // Arrows that share a source are one line up to where they part.
+      const drawn = layout.arrows.filter((a) => a.family === first.id);
       doc.lineWidth(0.9);
-      for (const piece of strokePieces(arrow.paths, CORNER_RADIUS)) {
+      for (const piece of strokePieces(drawn.flatMap((a) => a.paths), CORNER_RADIUS)) {
         this.strokePath(piece.pts, CORNER_RADIUS, piece.atEnd ? HEAD_LENGTH - 1 : 0);
       }
-      for (const head of arrow.heads) this.drawHead(head);
-      doc.lineWidth(0.8);
-      for (const t of arrow.tunnels) this.drawTunnel(t.at, t.axis);
-      if (arrow.squiggle) this.drawSquiggle(arrow.squiggle[0], arrow.squiggle[1]);
+      for (const arrow of drawn) {
+        for (const head of arrow.heads) this.drawHead(head);
+        doc.lineWidth(0.8);
+        for (const t of arrow.tunnels) this.drawTunnel(t.at, t.axis);
+        for (const label of arrow.labels) this.drawLabelSquiggle(label);
+      }
+    }
+    for (const call of layout.calls) {
+      doc.lineWidth(0.9);
+      this.strokePath(call.path, CORNER_RADIUS, HEAD_LENGTH - 1);
+      this.drawHead(call.head);
+      if (call.label) this.drawLabelSquiggle(call.label);
     }
 
     for (const box of layout.boxes) {
@@ -166,9 +182,21 @@ class Renderer {
     }
 
     for (const arrow of layout.arrows) {
-      if (arrow.text) this.sheet.block(arrow.text);
+      for (const label of arrow.labels) this.sheet.block(label.text);
       for (const code of arrow.codes) this.sheet.block({ ...code, bold: true });
     }
+    for (const call of layout.calls) if (call.label) this.sheet.block(call.label.text);
+    for (const mark of layout.noteMarks) this.drawNoteMark(mark);
+  }
+
+  private drawLabelSquiggle(label: ArrowLabel): void {
+    if (label.squiggle) this.drawSquiggle(label.squiggle[0], label.squiggle[1]);
+  }
+
+  /** The number of a model note in its small box, tied to what the note is about. */
+  private drawNoteMark({ note, rect, squiggle }: NoteMark): void {
+    this.drawSquiggle(squiggle[0], squiggle[1]);
+    this.sheet.boxedNumber(note.number, rect);
   }
 
   /** Orthogonal polyline with rounded corners, shortened at the end to make room for the arrowhead. */

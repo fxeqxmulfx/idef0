@@ -1,6 +1,6 @@
 import { tokenize, type Token } from '../lexer.ts';
 import { META_KEYS } from '../meta.ts';
-import { ACTIVITY_KEYWORDS, DATA_KEYWORDS } from '../notation.ts';
+import { ACTIVITY_KEYWORDS, BUNDLE_KEYWORD, DATA_KEYWORDS } from '../notation.ts';
 import { describe, TokenReader } from '../reader.ts';
 import { closest } from '../util.ts';
 import type { AttributeDecl, CategoryDecl, DataModelAst, EntityDecl, Named, RelationDecl, RelationKind, ViewDecl } from './ast.ts';
@@ -55,7 +55,7 @@ class Parser extends TokenReader {
   }
 
   private unexpected(t: Token): never {
-    if (this.isWord(t, ACTIVITY_KEYWORDS)) {
+    if (this.isWord(t, [...ACTIVITY_KEYWORDS, BUNDLE_KEYWORD])) {
       this.fail(`'${t.text}' belongs to IDEF0, but this is an IDEF1X model`, t.span, 'a file holds one model, in either IDEF0 or IDEF1X; put the activities in a file of their own');
     }
     if (this.isWord(t, ATTRIBUTE_LIST_KEYWORDS)) {

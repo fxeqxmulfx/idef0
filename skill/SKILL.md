@@ -72,6 +72,11 @@ activity "Run Bakery" {
   decomposition. There can be at most 9 at one level.
 - Inside an activity, `input`, `control`, `output` and `mechanism` (or `I`, `C`, `O`, `M`) are
   followed by labels separated by commas.
+- An activity can also have `call "MFG/A21"`, when that box of another model details it instead of
+  sub-activities, and `note "..."`, a model note printed below the diagram. A note in parentheses
+  is about the arrow before it: `output "Offcuts" (note "Sold as firewood")`.
+- `bundle "Papers" of "Order", "Drawing"`, outside the activities, says that one arrow is made up
+  of others. See below.
 - Labels go in double quotes. `\n` breaks a label into lines in the drawing.
 - Comments start with `#`. Use `;` to put several statements on one line:
   `activity "Slice Bread" { input "Bread"; control "Order"; output "Slices" }`.
@@ -96,6 +101,11 @@ Every arrow must connect, or the model does not compile:
 An arrow in parentheses is tunneled. On a sub-activity, `mechanism ("Delivery Van")` means the
 arrow comes from outside the parent, so the parent does not list it. On an activity that has
 sub-activities, it means the arrow is left out of the decomposition.
+
+When an arrow stands for several things, declare its parts: `bundle "Papers" of "Order",
+"Drawing"`. Then "Papers" on the parent connects to sub-activities that take "Order" or "Drawing",
+and sub-activities that output these connect to a "Papers" they join into. Use bundles to keep
+the upper diagrams simple: few arrows with general names there, the parts further down.
 
 ## Before you finish
 

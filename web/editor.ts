@@ -8,8 +8,8 @@ import { basicSetup } from 'codemirror';
 import type { Diagnostic, Span } from '../src/browser.ts';
 import { CARDINALITY } from '../src/idef1x/cardinality.ts';
 import { ATTRIBUTE_LIST_KEYWORDS, DATA_META_KEYS, MODIFIER_KEYWORDS } from '../src/idef1x/parser.ts';
-import { ACTIVITY_KEYWORDS, DATA_KEYWORDS } from '../src/notation.ts';
-import { ROLE_KEYWORDS } from '../src/parser.ts';
+import { ACTIVITY_KEYWORDS, BUNDLE_KEYWORD, DATA_KEYWORDS } from '../src/notation.ts';
+import { CALL_KEYWORDS, NOTE_KEYWORDS, ROLE_KEYWORDS } from '../src/parser.ts';
 
 export interface Editor {
   text(): string;
@@ -86,11 +86,18 @@ interface State {
   /** Inside the braces of an entity, or in the marks in parentheses after an attribute. */
   inEntity: boolean;
   inMarks: boolean;
+  /** After the parenthesis that can start the note of an arrow. */
+  afterParen: boolean;
+  /** In a bundle, before its `of`. */
+  inBundle: boolean;
   /** Names still to come in an IDEF1X statement before `identifying`, `into` and the like can. */
   names: number;
 }
 
 const ACTIVITY = new Set(ACTIVITY_KEYWORDS);
+const NOTE = new Set(NOTE_KEYWORDS);
+/** Words that start a line inside an activity. */
+const BODY = new Set([...Object.keys(ROLE_KEYWORDS), ...CALL_KEYWORDS, ...NOTE_KEYWORDS]);
 const SETTINGS = new Set(DATA_META_KEYS);
 /** IDEF1X statements and the number of names each starts with. */
 const DATA = new Map(DATA_KEYWORDS.map((word) => [word, word.startsWith('relation') ? 3 : 1]));
@@ -103,7 +110,7 @@ const STOP = new Set([' ', '\t', '{', '}', '(', ')', ',', ';', '"']);
 /** Tokens as the lexer reads them; keywords count only where the parser takes them as such. */
 const idef: StreamParser<State> = {
   name: 'idef',
-  startState: () => ({ depth: 0, inComment: false, atStatement: true, afterComma: false, afterActivity: false, inEntity: false, inMarks: false, names: 0 }),
+  startState: () => ({ depth: 0, inComment: false, atStatement: true, afterComma: false, afterActivity: false, inEntity: false, inMarks: false, afterParen: false, inBundle: false, names: 0 }),
   copyState: (s) => ({ ...s }),
   token(stream, state) {
     if (stream.sol() && !state.afterComma) state.atStatement = true;
@@ -117,6 +124,8 @@ const idef: StreamParser<State> = {
       return 'comment';
     }
     if (stream.eatSpace()) return null;
+    const afterParen = state.afterParen;
+    state.afterParen = false;
     if (stream.match('#') || stream.match('//')) {
       stream.skipToEnd();
       return 'comment';
@@ -152,6 +161,7 @@ const idef: StreamParser<State> = {
     }
     if (c === '(' || c === ')') {
       state.inMarks = state.inEntity && c === '(';
+      state.afterParen = !state.inEntity && c === '(';
       return 'paren';
     }
 
@@ -172,8 +182,17 @@ const idef: StreamParser<State> = {
       return 'number';
     }
     if (state.inMarks) return 'number';
-    if (atStatement && state.depth > 0 && (state.inEntity ? ATTRIBUTE_LISTS.has(word) : Object.hasOwn(ROLE_KEYWORDS, word))) {
+    if (atStatement && state.depth > 0 && (state.inEntity ? ATTRIBUTE_LISTS.has(word) : BODY.has(word))) {
       Object.assign(state, { atStatement: false, afterComma: false });
+      return 'typeName';
+    }
+    if (afterParen && NOTE.has(word) && /^\s*["\w]/.test(stream.string.slice(stream.pos))) return 'typeName';
+    if (state.depth === 0 && atStatement && word === BUNDLE_KEYWORD) {
+      Object.assign(state, { atStatement: false, afterComma: false, inBundle: true, names: 1 });
+      return 'keyword';
+    }
+    if (state.inBundle && state.names === 0 && word === 'of') {
+      Object.assign(state, { inBundle: false, atStatement: false, names: 1 });
       return 'typeName';
     }
     if (atStatement && state.depth === 0 && SETTINGS.has(word)) {

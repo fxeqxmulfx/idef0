@@ -39,7 +39,7 @@ export async function renderIdef1x(model: DataModel, options: DataRenderOptions 
 
   const layouts = views.map((view, i) => {
     // The purpose and viewpoint are those of the whole model, so the first page has them.
-    const area = i === 0 ? sheet.areaAboveNotes() : sheet.area;
+    const area = i === 0 ? sheet.areaAbove(sheet.statements()) : sheet.area;
     const layout = layoutView(view, { measure: sheet.measure, width: area.w, height: area.h, level: meta.level, style });
     const node = `V${i + 1}`;
     sheet.addPage(
@@ -47,7 +47,7 @@ export async function renderIdef1x(model: DataModel, options: DataRenderOptions 
       node,
       `${node}  ${view.name.replace(/\n/g, ' ')}`,
     );
-    if (i === 0) sheet.drawNotes();
+    if (i === 0) sheet.drawNotes(sheet.statements());
     const { doc } = sheet;
     doc.save();
     doc.translate(area.x, area.y).scale(layout.scale);

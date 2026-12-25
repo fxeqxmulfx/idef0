@@ -1,10 +1,10 @@
 /** Writing a model back as DSL text, in either language, e.g. to save a model built in code. */
-import type { ActivityDecl, DocumentAst, MetaDecl } from './ast.ts';
-import type { AttributeDecl, CategoryDecl, DataModelAst, EntityDecl, Named, RelationDecl, ViewDecl } from './idef1x/ast.ts';
+import type { ActivityDecl, BundleDecl, DocumentAst, MetaDecl, NoteDecl } from './ast.ts';
+import type { AttributeDecl, CategoryDecl, DataModelAst, EntityDecl, RelationDecl, ViewDecl } from './idef1x/ast.ts';
 
 /** Writes a model as DSL source: an IDEF0 model as `.idef0`, an IDEF1X model as `.idef1x`. */
 export function toSource(doc: DocumentAst | DataModelAst): string {
-  const blocks = [settings(doc.meta), ...('entities' in doc ? dataBlocks(doc) : doc.activities.map((a) => activityLines(a, '')))];
+  const blocks = [settings(doc.meta), ...('entities' in doc ? dataBlocks(doc) : [(doc.bundles ?? []).map(bundleLine), ...doc.activities.map((a) => activityLines(a, ''))])];
   const text = blocks.filter((lines) => lines.length > 0).map((lines) => lines.join('\n'));
   return `${text.join('\n\n')}\n`;
 }
@@ -24,23 +24,36 @@ function settings(meta: readonly MetaDecl[]): string[] {
 
 // -- IDEF0 --------------------------------------------------------------------------------------
 
+const names = (list: readonly { text: string }[]) => list.map((n) => quote(n.text)).join(', ');
+
+function bundleLine(b: BundleDecl): string {
+  return `bundle ${quote(b.whole.text)} of ${names(b.parts)}`;
+}
+
+/** Notes after an arrow or a call. */
+const attached = (notes: readonly NoteDecl[] = []) => notes.map((n) => ` (note ${quote(n.text)})`).join('');
+
 function activityLines(a: ActivityDecl, indent: string): string[] {
   const head = `${indent}activity ${a.node ? `${a.node} ` : ''}${quote(a.name)}`;
-  if (a.icoms.length === 0 && a.children.length === 0) return [head];
+  const { calls = [], notes = [] } = a;
+  const own = a.icoms.length + calls.length + notes.length;
+  if (own === 0 && a.children.length === 0) return [head];
   const out = [`${head} {`];
-  const width = Math.max(...a.icoms.map((d) => d.role.length), 0);
+  const width = Math.max(...a.icoms.map((d) => d.role.length), own > a.icoms.length ? 4 : 0);
   // Arrows keep their order; a run of one role shares a line.
   for (let i = 0; i < a.icoms.length; ) {
     const role = a.icoms[i]!.role;
     const run: string[] = [];
     for (; i < a.icoms.length && a.icoms[i]!.role === role; i++) {
       const d = a.icoms[i]!;
-      run.push(d.tunneled ? `(${quote(d.label)})` : quote(d.label));
+      run.push((d.tunneled ? `(${quote(d.label)})` : quote(d.label)) + attached(d.notes));
     }
     out.push(`${indent}  ${role.padEnd(width)} ${run.join(', ')}`);
   }
+  for (const c of calls) out.push(`${indent}  ${'call'.padEnd(width)} ${names(c.references)}${attached(c.notes)}`);
+  for (const n of notes) out.push(`${indent}  ${'note'.padEnd(width)} ${quote(n.text)}`);
   for (const child of a.children) {
-    if (a.icoms.length > 0 || child !== a.children[0]) out.push('');
+    if (own > 0 || child !== a.children[0]) out.push('');
     out.push(...activityLines(child, `${indent}  `));
   }
   out.push(`${indent}}`);
@@ -48,8 +61,6 @@ function activityLines(a: ActivityDecl, indent: string): string[] {
 }
 
 // -- IDEF1X -------------------------------------------------------------------------------------
-
-const names = (list: readonly Named[]) => list.map((n) => quote(n.text)).join(', ');
 
 function dataBlocks(doc: DataModelAst): string[][] {
   return [...doc.entities.map(entityLines), doc.relations.map(relationLine), doc.categories.map(categoryLine), doc.views.map(viewLine)];

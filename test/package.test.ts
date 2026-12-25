@@ -60,7 +60,7 @@ describe('the package in another project', () => {
   it('has types that need no other packages', () => {
     writeFileSync(
       join(app, 'use.ts'),
-      `import { attribute, compile, compileIdef1x, dataModel, entity, relation, type DataModel, type Model } from '${pkg.name}';
+      `import { activity, attribute, bundle, compile, compileIdef1x, dataModel, entity, model as idef0, relation, tunnel, withNote, type DataModel, type DocumentAst, type Model } from '${pkg.name}';
        import { layoutView, type DataLayout, type FontFiles } from '${pkg.name}/browser';
        const data: DataModel = (await compileIdef1x('entity A { key a }', { page: 'A3' })).model;
        const model: Model = (await compile('activity A { output o }')).model;
@@ -73,8 +73,11 @@ describe('the package in another project', () => {
        );
        // @ts-expect-error: not a cardinality
        relation('A', 'has', 'B', { cardinality: 'many' });
+       const doc: DocumentAst = idef0({}, activity('A', { output: ['o', withNote(tunnel('x'), 'n')], call: withNote(['M/A1', 'M/A2'], 'n') }), [bundle('o', 'p')]);
+       // @ts-expect-error: a note needs something to be about
+       withNote(3, 'n');
        export type { FontFiles };
-       export { built, layout, model };`,
+       export { built, doc, layout, model };`,
     );
     // Without skipLibCheck, so the declarations themselves are checked too.
     run(TSC, '--noEmit', '--strict', '--target', 'es2023', '--module', 'nodenext', '--types', 'node', 'use.ts');

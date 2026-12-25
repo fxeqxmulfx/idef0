@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { Idef0Error, type Diagnostic } from '../src/diagnostics.ts';
 import type { Measure } from '../src/text.ts';
 
@@ -24,4 +25,12 @@ export function findError(diagnostics: readonly Diagnostic[], text: string): Dia
   const found = diagnostics.filter((d) => d.severity === 'error' && d.message.includes(text));
   assert.equal(found.length, 1, `expected one error containing "${text}", got:\n${diagnostics.map((d) => d.message).join('\n')}`);
   return found[0]!;
+}
+
+/** The text of a page with its position, from the lower left corner. */
+export async function textOf(pdf: Uint8Array, page: number): Promise<{ text: string; x: number; y: number }[]> {
+  const task = getDocument({ data: new Uint8Array(pdf), verbosity: 0 });
+  const { items } = await (await (await task.promise).getPage(page)).getTextContent();
+  await task.destroy();
+  return items.flatMap((i) => ('str' in i && i.str.trim() ? [{ text: i.str, x: i.transform[4] as number, y: i.transform[5] as number }] : []));
 }

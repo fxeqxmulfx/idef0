@@ -79,6 +79,37 @@ describe('parser', () => {
     );
   });
 
+  it('parses bundles, calls and notes', () => {
+    const doc = parse(`bundle Papers of "Order", Drawing
+      activity "Run" {
+        input Papers (note "a") (note "b", "c"), ("Tools") (note d)
+        output note
+        call "MFG/A2", A3 (note "either")
+        note "x"
+        notes "y", "z"
+      }`);
+    assert.deepEqual(doc.bundles!.map((b) => [b.whole.text, b.parts.map((p) => p.text)]), [['Papers', ['Order', 'Drawing']]]);
+    const [run] = doc.activities;
+    const texts = (list: readonly { text: string }[] = []) => list.map((n) => n.text);
+    assert.deepEqual(run!.icoms.map((i) => [i.label, i.tunneled, texts(i.notes)]), [['Papers', false, ['a', 'b', 'c']], ['Tools', true, ['d']], ['note', false, []]]);
+    assert.deepEqual(run!.calls!.map((c) => [texts(c.references), texts(c.notes)]), [[['MFG/A2', 'A3'], ['either']]]);
+    assert.deepEqual(texts(run!.notes), ['x', 'y', 'z']);
+    // The label and its parentheses, without the notes.
+    assert.equal(run!.icoms[1]!.span!.length, '("Tools")'.length);
+  });
+
+  it('explains mistakes in bundles, calls and notes', () => {
+    const only = (source: string) => diagnosticsOf(() => parse(source))[0]!;
+    assert.match(only('bundle Papers "Order"').message, /expected 'of' after "Papers", found string "Order"/);
+    assert.match(only('bundle Papers "Order"').hint!, /bundle "Papers" of "Order", "Drawing"/);
+    assert.match(only('bundel a of b').hint!, /did you mean 'bundle'/);
+    assert.match(only('activity A { input a (note b }').message, /expected '\)' after the note/);
+    assert.match(only('activity A { call }').message, /expected the node to call/);
+    assert.match(only('note "x"').message, /'note' must be inside an activity/);
+    assert.match(only('call A2').message, /'call' must be inside an activity/);
+    assert.match(only('activity A { bundle a of b }').message, /found 'bundle'/);
+  });
+
   it('takes an explicit node number only when a name follows it', () => {
     const numbered = parse('activity A0 "Run" { activity A1 "Plan" }').activities[0]!;
     assert.equal(numbered.node, 'A0');

@@ -87,6 +87,7 @@ describe('IDEF1X parser', () => {
 describe('notationOf', () => {
   it('goes by the first statement that only one language has', () => {
     assert.equal(notationOf('title "entity"\nactivity "A"'), 'idef0');
+    assert.equal(notationOf('title x\nbundle "Papers" of entity'), 'idef0');
     assert.equal(notationOf('title entity\n# activity\nfunction A { input entity }'), 'idef0');
     assert.equal(notationOf('title activity\nentity "A" { key x }'), 'idef1x');
     assert.equal(notationOf('level ER'), 'idef1x');

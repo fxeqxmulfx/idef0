@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { ActivityDecl, DocumentAst } from '../src/ast.ts';
-import { activity, model, tunnel } from '../src/builder.ts';
+import { activity, bundle, model, tunnel, withNote } from '../src/builder.ts';
 import { formatDiagnostic } from '../src/diagnostics.ts';
 import { check, compile } from '../src/index.ts';
 import { parse } from '../src/parser.ts';
@@ -81,19 +81,58 @@ const workshop = model(
 );
 
 /** The AST without source positions. */
-function bare(doc: DocumentAst): unknown {
-  const act = (a: ActivityDecl): unknown => ({
-    ...(a.node ? { node: a.node } : {}),
-    name: a.name,
-    icoms: a.icoms.map(({ role, label, tunneled }) => ({ role, label, tunneled })),
-    children: a.children.map(act),
-  });
-  return { meta: doc.meta.map(({ key, value }) => ({ key, value })), activities: doc.activities.map(act) };
+const bare = (doc: DocumentAst): unknown => JSON.parse(JSON.stringify(doc, (key, value) => (/span$/i.test(key) ? undefined : value)));
+
+/** Bundles, calls and notes, in code and as text. */
+const shop = model(
+  { abbreviation: 'WS' },
+  activity('Run Shop', { input: 'Papers', control: 'Policy', output: 'Goods', note: 'Open on weekdays' }, [
+    activity('Plan', { input: 'Order', control: 'Policy', output: withNote('Plan', 'One page', 'Signed') }),
+    activity('Build', { control: ['Drawing', 'Plan'], output: ['Goods', withNote(withNote(tunnel('Dust'), 'Filtered'), 'Weekly')], call: withNote(['MFG/A2', 'MFG/A3'], 'A3 for chairs') }),
+    activity('Clean', { control: 'Policy', output: tunnel('Waste'), call: 'MFG/A4', note: ['At night', 'By a contractor'] }),
+  ]),
+  [bundle('Papers', ['Order', 'Drawing'])],
+);
+const SHOP = `abbreviation "WS"
+
+bundle "Papers" of "Order", "Drawing"
+
+activity "Run Shop" {
+  input   "Papers"
+  control "Policy"
+  output  "Goods"
+  note    "Open on weekdays"
+
+  activity "Plan" {
+    input   "Order"
+    control "Policy"
+    output  "Plan" (note "One page") (note "Signed")
+  }
+
+  activity "Build" {
+    control "Drawing", "Plan"
+    output  "Goods", ("Dust") (note "Filtered") (note "Weekly")
+    call    "MFG/A2", "MFG/A3" (note "A3 for chairs")
+  }
+
+  activity "Clean" {
+    control "Policy"
+    output  ("Waste")
+    call    "MFG/A4"
+    note    "At night"
+    note    "By a contractor"
+  }
 }
+`;
 
 describe('builder', () => {
   it('builds the same model as the DSL', () => {
     assert.deepEqual(bare(workshop), bare(parse(EXAMPLE)));
+  });
+
+  it('builds bundles, calls and notes', () => {
+    assert.deepEqual(bare(shop), bare(parse(SHOP)));
+    assert.deepEqual(check(shop).model.diagrams[1]!.notes.map((n) => n.text), check(SHOP).model.diagrams[1]!.notes.map((n) => n.text));
   });
 
   it('compiles a built model', async () => {
@@ -143,6 +182,12 @@ describe('toSource', () => {
     );
     const [top] = parse(source).activities;
     assert.equal(top!.icoms[2]!.label, 'Greeting\nCard');
+  });
+
+  it('writes bundles, calls and notes', () => {
+    assert.equal(toSource(shop), SHOP);
+    assert.equal(toSource(parse(SHOP)), SHOP);
+    assert.equal(toSource(model({}, activity('Rest', { note: 'Why not' }))), 'activity "Rest" {\n  note "Why not"\n}\n');
   });
 
   it('keeps explicit node numbers and leaves out empty bodies', () => {

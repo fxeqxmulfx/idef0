@@ -39,3 +39,15 @@ it('skill/idef1x/SKILL.md says which foreign keys its example gets', () => {
   assert.deepEqual(box('Copy'), ['item-no (FK), copy-no', '']);
   assert.deepEqual(box('Loan'), ['loan-no', 'item-no (FK), copy-no (FK), member-no (FK)']);
 });
+
+it('README.md has examples that compile', () => {
+  const readme = read('../README.md');
+  for (const [name, compile] of [['idef0', check], ['idef1x', checkIdef1x]] as const) {
+    const blocks = [...readme.matchAll(new RegExp(`^\`\`\`${name}\\n([\\s\\S]*?)^\`\`\`$`, 'gm'))].map((m) => m[1]!);
+    assert.ok(blocks.length > 3, name);
+    // The others show single statements, or leave something out.
+    const whole = blocks.filter((b) => (name === 'idef0' ? /^activity/m : /^entity/m).test(b) && !b.includes('# ...'));
+    assert.ok(whole.length > 1, name);
+    for (const source of whole) assert.doesNotThrow(() => compile(source), source);
+  }
+});

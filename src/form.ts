@@ -18,6 +18,7 @@ const MARGIN = 22;
 const HEADER_H = 50;
 const FOOTER_H = 34;
 const NOTES_FONT = 8.5;
+const NOTES_LINE = 1.3;
 
 export interface SheetOptions {
   page: PageSize;
@@ -39,6 +40,13 @@ export interface PageForm {
   total: number;
   /** Draws the last cell of the header. */
   cell: (cell: Rect) => void;
+}
+
+/** Text below a diagram, after a label in bold or the boxed number of a model note. */
+export interface FootNote {
+  label?: string;
+  number?: number;
+  text: string;
 }
 
 /** A PDF whose pages are IDEF forms. */
@@ -206,50 +214,65 @@ export class Sheet {
     doc.lineWidth(1).rect(area.x, area.y, area.w, area.h).stroke();
   }
 
-  // -- purpose and viewpoint ------------------------------------------------------------------
+  // -- below the diagram ----------------------------------------------------------------------
 
-  private notesLines(): { label: string; lines: string[] }[] {
+  /** The purpose and the viewpoint, for the first page. */
+  statements(): FootNote[] {
     const { purpose, viewpoint } = this.meta;
-    const width = this.area.w - 20;
-    const out: { label: string; lines: string[] }[] = [];
-    for (const [label, text] of [
-      ['Purpose:', purpose],
-      ['Viewpoint:', viewpoint],
-    ] as const) {
-      if (!text) continue;
-      const indent = this.measure(`${label} `, NOTES_FONT, true);
-      const lines = wrapGreedy(this.measure, text, NOTES_FONT, width - indent);
-      out.push({ label, lines });
+    return [
+      { label: 'Purpose:', text: purpose },
+      { label: 'Viewpoint:', text: viewpoint },
+    ].flatMap(({ label, text }) => (text ? [{ label, text }] : []));
+  }
+
+  /** Breaks the notes into lines, in a smaller font if they would take more than half of the page. */
+  private setNotes(notes: readonly FootNote[]): { size: number; height: number; entries: { note: FootNote; indent: number; lines: string[] }[] } {
+    for (let size = NOTES_FONT; ; size -= 0.5) {
+      const numbers = Math.max(0, ...notes.map((n) => (n.number === undefined ? 0 : this.numberWidth(n.number, size) + 5)));
+      const entries = notes.map((note) => {
+        const indent = note.label ? this.measure(`${note.label} `, size, true) : numbers;
+        return { note, indent, lines: wrapGreedy(this.measure, note.text, size, this.area.w - 20 - indent) };
+      });
+      const count = entries.reduce((n, e) => n + e.lines.length, 0);
+      const height = count === 0 ? 0 : count * size * NOTES_LINE + 12;
+      if (height <= this.area.h / 2 || size <= 5) return { size, height, entries };
     }
-    return out;
   }
 
-  private notesHeight(): number {
-    const count = this.notesLines().reduce((n, e) => n + e.lines.length, 0);
-    return count === 0 ? 0 : count * NOTES_FONT * 1.3 + 12;
+  private numberWidth(n: number, size: number): number {
+    return Math.max(size + 1, this.measure(String(n), size - 1.5) + 4);
   }
 
-  /** The diagram area left on a page that also shows the purpose and viewpoint. */
-  areaAboveNotes(): Rect {
-    return { ...this.area, h: this.area.h - this.notesHeight() };
+  /** The diagram area left on a page with these notes at the bottom. */
+  areaAbove(notes: readonly FootNote[]): Rect {
+    return { ...this.area, h: this.area.h - this.setNotes(notes).height };
   }
 
-  /** Writes the purpose and viewpoint at the bottom of the diagram area. */
-  drawNotes(): void {
-    const entries = this.notesLines();
+  /** Writes notes at the bottom of the diagram area. */
+  drawNotes(notes: readonly FootNote[]): void {
+    const { size, height, entries } = this.setNotes(notes);
     if (entries.length === 0) return;
-    const doc = this.doc;
     const a = this.area;
-    const top = a.y + a.h - this.notesHeight();
-    doc.lineWidth(0.6).moveTo(a.x, top).lineTo(a.x + a.w, top).stroke();
-    let y = top + 6 + NOTES_FONT;
-    for (const e of entries) {
-      const indent = this.measure(`${e.label} `, NOTES_FONT, true);
-      this.line(e.label, a.x + 10, y, NOTES_FONT, true);
-      for (const l of e.lines) {
-        this.line(l, a.x + 10 + indent, y, NOTES_FONT);
-        y += NOTES_FONT * 1.3;
+    const top = a.y + a.h - height;
+    this.doc.lineWidth(0.6).moveTo(a.x, top).lineTo(a.x + a.w, top).stroke();
+    let y = top + 6 + size;
+    for (const { note, indent, lines } of entries) {
+      if (note.label) this.line(note.label, a.x + 10, y, size, true);
+      if (note.number !== undefined) {
+        const h = size + 1;
+        this.boxedNumber(note.number, { x: a.x + 10, y: y - size * 0.36 - h / 2, w: this.numberWidth(note.number, size), h }, size - 1.5);
+      }
+      for (const l of lines) {
+        this.line(l, a.x + 10 + indent, y, size);
+        y += size * NOTES_LINE;
       }
     }
+  }
+
+  /** The number of a model note in a small box. */
+  boxedNumber(n: number, r: Rect, size = 7): void {
+    this.doc.lineWidth(0.6).rect(r.x, r.y, r.w, r.h).stroke();
+    const text = String(n);
+    this.line(text, r.x + (r.w - this.measure(text, size)) / 2, r.y + r.h / 2 + size * 0.36, size);
   }
 }
